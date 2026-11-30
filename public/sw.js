@@ -1,7 +1,7 @@
 // Cambia de versión para que las aplicaciones instaladas abandonen el shell
 // anterior cuando se publica una actualización de interfaz.
-const CACHE = 'dtc-stage-shell-v2-official-brand';
-const SHELL = ['/', '/manifest.webmanifest', '/ditapos-logo-oficial.png'];
+const CACHE = 'dtc-stage-shell-v3-neon-brand';
+const SHELL = ['/', '/manifest.webmanifest', '/ditapos-logo-oficial.png?v=2'];
 
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(SHELL)).then(() => self.skipWaiting()));
