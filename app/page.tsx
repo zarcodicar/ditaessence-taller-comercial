@@ -411,6 +411,7 @@ function Login({ onLogin, initialError = '' }: { onLogin: (user: any, cashShift?
     <section className="auth-layout">
       <aside className="auth-showcase">
         <img className="auth-showcase-logo" src="/dtc-stage.svg" alt="DTC Stage" />
+        <div className="auth-showcase-photo" aria-hidden="true"><img src="/pos-login.png" alt="" /></div>
         <div className="auth-showcase-copy">
           <span>DTC Stage por Dita360</span>
           <h1>Control diario para vender y reparar con orden.</h1>
