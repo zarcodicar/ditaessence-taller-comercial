@@ -552,9 +552,23 @@ export async function POST(request: Request) {
   }
   if (data.action === 'request-recovery') {
     const email = String(data.email || '').trim().toLowerCase();
+    const businessCode = String(data.businessCode || '').trim().toUpperCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json({ error: 'Escribe el correo registrado.' }, 400);
-    const accounts = await env.DB.prepare("SELECT u.id,u.business_id,u.username,b.code AS business_code FROM pos_users u JOIN pos_businesses b ON b.id=u.business_id WHERE lower(u.email)=? AND b.status='active' AND u.role='owner'").bind(email).all<any>();
-    for (const account of accounts.results || []) { const code = String(Math.floor(100000 + Math.random()*900000)); await env.DB.prepare('DELETE FROM pos_password_reset_tokens WHERE business_id=? AND user_id=?').bind(account.business_id, account.id).run(); await env.DB.prepare('INSERT INTO pos_password_reset_tokens (business_id,user_id,code_hash,expires_at) VALUES (?,?,?,?)').bind(account.business_id, account.id, await hashPassword(code), new Date(Date.now() + 15 * 60 * 1000).toISOString()).run(); await sendRecoveryEmail(email, account.username, account.business_code, code); }
+    if (!/^[A-Z0-9-]{6,40}$/.test(businessCode)) return json({ error: 'No encontramos el código de negocio de esta cuenta.' }, 400);
+    const account = await env.DB.prepare("SELECT u.id,u.business_id,u.username,b.code AS business_code FROM pos_users u JOIN pos_businesses b ON b.id=u.business_id WHERE b.code=? AND b.status='active' AND u.role='owner'").bind(businessCode).first<any>();
+    if (account) {
+      const code = String(Math.floor(100000 + Math.random()*900000));
+      const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+      await env.DB.prepare('DELETE FROM pos_password_reset_tokens WHERE business_id=? AND user_id=?').bind(account.business_id, account.id).run();
+      await env.DB.prepare('INSERT INTO pos_password_reset_tokens (business_id,user_id,code_hash,expires_at) VALUES (?,?,?,?)').bind(account.business_id, account.id, await hashPassword(code), expiresAt).run();
+      const response = await fetch(`${PLATFORM_URL}/api/internal/taller/recovery-email`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${PROVISIONING_KEY}` }, body: JSON.stringify({ businessCode, email, username: account.username, code }) });
+      if (!response.ok) {
+        await env.DB.prepare('DELETE FROM pos_password_reset_tokens WHERE business_id=? AND user_id=?').bind(account.business_id, account.id).run();
+        const details = await response.json().catch(() => ({} as any));
+        console.error('Taller recovery email failed:', response.status, details?.error || 'platform error');
+        return json({ error: 'No pudimos enviar el correo. Verifica que el correo corresponda al propietario y vuelve a intentar.' }, 502);
+      }
+    }
     return json({ ok: true, message: 'Si los datos coinciden, recibirás un código de recuperación.' });
   }
   if (data.action === 'confirm-recovery') {
