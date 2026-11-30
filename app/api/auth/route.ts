@@ -560,7 +560,7 @@ export async function POST(request: Request) {
       const code = String(Math.floor(100000 + Math.random()*900000));
       const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
       await env.DB.prepare('DELETE FROM pos_password_reset_tokens WHERE business_id=? AND user_id=?').bind(account.business_id, account.id).run();
-      await env.DB.prepare('INSERT INTO pos_password_reset_tokens (business_id,user_id,code_hash,expires_at) VALUES (?,?,?,?)').bind(account.business_id, account.id, await hashPassword(code), expiresAt).run();
+      await env.DB.prepare('INSERT INTO pos_password_reset_tokens (business_id,user_id,code_hash,expires_at,created_at) VALUES (?,?,?,?,?)').bind(account.business_id, account.id, await hashPassword(code), expiresAt, now()).run();
       const response = await fetch(`${PLATFORM_URL}/api/internal/taller/recovery-email`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${PROVISIONING_KEY}` }, body: JSON.stringify({ businessCode, email, username: account.username, code }) });
       if (!response.ok) {
         await env.DB.prepare('DELETE FROM pos_password_reset_tokens WHERE business_id=? AND user_id=?').bind(account.business_id, account.id).run();
