@@ -576,7 +576,7 @@ export async function POST(request: Request) {
     const code = String(data.code || '').trim();
     const password = String(data.password || '');
     if ((!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && !/^[A-Z0-9-]{6,40}$/.test(businessCode)) || !/^\d{6}$/.test(code) || password.length < 8) return json({ error: 'Completa el correo, código y una contraseña de mínimo 8 caracteres.' }, 400);
-    const account = await env.DB.prepare("SELECT u.id,u.business_id,u.username FROM pos_users u JOIN pos_businesses b ON b.id=u.business_id WHERE (lower(u.email)=? OR b.code=?) AND b.status='active' AND u.role='owner' ORDER BY u.id LIMIT 1").bind(email,businessCode).first<any>();
+    const account = await env.DB.prepare("SELECT u.id,u.business_id,u.username FROM pos_users u JOIN pos_businesses b ON b.id=u.business_id WHERE b.code=? AND b.status='active' AND u.role='owner' ORDER BY u.id LIMIT 1").bind(businessCode).first<any>();
     if (!account) return json({ error: 'No pudimos validar la solicitud.' }, 400);
     const reset = await env.DB.prepare("SELECT * FROM pos_password_reset_tokens WHERE business_id=? AND user_id=? AND used_at IS NULL AND expires_at>? ORDER BY id DESC LIMIT 1").bind(account.business_id, account.id, now()).first<any>();
     if (!reset || !(await validPassword(code, reset.code_hash))) return json({ error: 'El código es inválido o venció. Solicita uno nuevo.' }, 400);
