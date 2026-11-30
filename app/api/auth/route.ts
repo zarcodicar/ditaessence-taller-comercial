@@ -10,6 +10,9 @@ const PLATFORM_URL = (process.env.PLATFORM_URL?.trim() || 'https://ditapos.com')
 // Las instalaciones de clientes no definen esta variable y conservan su acceso
 // normal con usuario y contraseña.
 const DEMO_MODE = process.env.DEMO_MODE === 'true';
+const RESEND_API_KEY = process.env.RESEND_API_KEY?.trim() || '';
+const EMAIL_FROM = process.env.EMAIL_FROM?.trim() || '';
+const EMAIL_REPLY_TO = process.env.EMAIL_REPLY_TO?.trim() || '';
 const defaultPermissions = ['Punto de venta', 'Inventario', 'Caja y movimientos'];
 const servicePermission = 'Órdenes de servicio';
 const returnsPermission = 'Devoluciones y ajustes';
@@ -64,6 +67,11 @@ async function hashPassword(password: string, salt = token(16)) {
 async function validPassword(password: string, saved: string) {
   const [salt] = saved.split(':');
   return (await hashPassword(password, salt)) === saved;
+}
+async function sendRecoveryEmail(to:string, username:string, businessCode:string, code:string) {
+  if (!RESEND_API_KEY || !EMAIL_FROM) throw new Error('La recuperación por correo aún no está configurada.');
+  const response = await fetch('https://api.resend.com/emails', { method:'POST', headers:{ Authorization:`Bearer ${RESEND_API_KEY}`, 'Content-Type':'application/json' }, body:JSON.stringify({ from:EMAIL_FROM, to:[to], ...(EMAIL_REPLY_TO ? { reply_to:EMAIL_REPLY_TO } : {}), subject:'Recupera tu acceso a DTC Stage', text:`Tu usuario es: ${username}\nCódigo del negocio: ${businessCode}\nCódigo de recuperación: ${code}\nVence en 15 minutos.` }) });
+  if (!response.ok) throw new Error('No fue posible enviar el correo de recuperación.');
 }
 let schemaReady:Promise<void>|null=null;
 async function tables(){if(!schemaReady)schemaReady=initializeTables().catch(e=>{schemaReady=null;throw e});await schemaReady;}
@@ -213,6 +221,8 @@ async function initializeTables() {
     env.DB.prepare("CREATE TABLE IF NOT EXISTS pos_employee_payroll (employee_id INTEGER PRIMARY KEY, salary REAL NOT NULL DEFAULT 0, updated_by_name TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL)"),
     env.DB.prepare("CREATE TABLE IF NOT EXISTS pos_returns (id BIGSERIAL PRIMARY KEY, return_type TEXT NOT NULL, source_type TEXT NOT NULL, source_id TEXT NOT NULL, source_number TEXT NOT NULL, amount INTEGER NOT NULL, payment_method TEXT NOT NULL, reason TEXT NOT NULL, restock INTEGER NOT NULL DEFAULT 0, items TEXT NOT NULL DEFAULT '[]', actor_name TEXT NOT NULL, shift_id INTEGER, created_at TEXT NOT NULL)"),
   ]);
+  try { await env.DB.prepare("ALTER TABLE pos_users ADD COLUMN email TEXT NOT NULL DEFAULT ''").run(); } catch { /* La columna ya existe. */ }
+  try { await env.DB.prepare("ALTER TABLE pos_password_reset_tokens ADD COLUMN created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP").run(); } catch { /* La columna ya existe. */ }
   // Migración aditiva y reversible: conserva los datos existentes bajo el
   // negocio inicial. Las rutas se irán acotando por business_id antes de abrir
   // el aprovisionamiento comercial.
@@ -506,7 +516,7 @@ export async function POST(request: Request) {
       const business = await db.prepare("INSERT INTO pos_businesses (code,name,status,plan,created_at,updated_at) VALUES (?,?,'active','monthly',?,?) RETURNING id").bind(businessCode,businessName,now(),now()).first<any>();
       const businessId = Number(business?.id);
       if (!businessId) throw new Error('No fue posible crear el negocio.');
-      const owner = await db.prepare("INSERT INTO pos_users (business_id,name,username,password_hash,role,permissions,created_at) VALUES (?,?,?,?,'owner','[]',?) RETURNING id").bind(businessId,ownerName,username,await hashPassword(password),now()).first<any>();
+      const owner = await db.prepare("INSERT INTO pos_users (business_id,name,username,email,password_hash,role,permissions,created_at) VALUES (?,?,?,?,?,'owner','[]',?) RETURNING id").bind(businessId,ownerName,username,String(data.ownerEmail || '').trim().toLowerCase(),await hashPassword(password),now()).first<any>();
       await db.prepare('INSERT INTO pos_business_state (id,business_id,products,sales,categories,receipt_settings,category_catalog_version,updated_at) VALUES (?,?,?,?,?,?,1,?)').bind(businessId,businessId,'[]','[]','[]',JSON.stringify({ ...DEFAULT_RECEIPT_SETTINGS, businessName }),now()).run();
       await db.prepare("INSERT INTO pos_service_settings (id,business_id,technician_commission_percent,updated_by_name,updated_at) VALUES (?, ?, 30, 'Sistema', ?) ON CONFLICT (id) DO NOTHING").bind(businessId,businessId,now()).run();
       return { businessId, ownerId: Number(owner?.id) };
@@ -524,27 +534,37 @@ export async function POST(request: Request) {
     if (!result.meta.changes) return json({ error: 'No encontramos el negocio indicado.' }, 404);
     return json({ ok: true, businessCode, status });
   }
-  if (data.action === 'request-recovery') {
-    const businessCode = String(data.businessCode || '').trim().toUpperCase();
+  if (data.action === 'account-recovery-request') {
     const email = String(data.email || '').trim().toLowerCase();
-    if (!/^[A-Z0-9-]{6,40}$/.test(businessCode) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json({ error: 'Escribe el correo registrado.' }, 400);
-    const account = await env.DB.prepare("SELECT u.id,u.business_id,u.username FROM pos_users u JOIN pos_businesses b ON b.id=u.business_id WHERE b.code=? AND b.status='active' AND u.role='owner' ORDER BY u.id LIMIT 1").bind(businessCode).first<any>();
-    if (!account) return json({ ok: true, message: 'Si los datos coinciden, recibirás un código de recuperación.' });
-    const code = recoveryCode();
-    const response = await fetch(`${PLATFORM_URL}/api/internal/taller/recovery-email`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${PROVISIONING_KEY}` }, body: JSON.stringify({ businessCode, email, username: account.username, code }) });
-    if (!response.ok) return json({ error: 'No fue posible enviar el correo de recuperación. Intenta nuevamente.' }, 502);
-    await env.DB.prepare('DELETE FROM pos_password_reset_tokens WHERE business_id=? AND user_id=?').bind(account.business_id, account.id).run();
-    await env.DB.prepare('INSERT INTO pos_password_reset_tokens (business_id,user_id,code_hash,expires_at,created_at) VALUES (?,?,?,?,?)').bind(account.business_id, account.id, await hashPassword(code), new Date(Date.now() + 15 * 60 * 1000).toISOString(), now()).run();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json({ error: 'Escribe el correo registrado.' }, 400);
+    const rows = await env.DB.prepare("SELECT u.id,u.business_id,u.username,b.code AS business_code FROM pos_users u JOIN pos_businesses b ON b.id=u.business_id WHERE lower(u.email)=? AND u.role='owner' AND b.status='active'").bind(email).all<any>();
+    for (const user of rows.results || []) { const code = String(Math.floor(100000 + Math.random()*900000)); await env.DB.prepare('DELETE FROM pos_password_reset_tokens WHERE user_id=?').bind(user.id).run(); await env.DB.prepare('INSERT INTO pos_password_reset_tokens (business_id,user_id,code_hash,expires_at) VALUES (?,?,?,?)').bind(user.business_id,user.id,await hashPassword(code),new Date(Date.now()+15*60*1000).toISOString()).run(); await sendRecoveryEmail(email,user.username,user.business_code,code); }
+    return json({ ok:true, message:'Si el correo coincide, recibirás tu usuario y un código de recuperación.' });
+  }
+  if (data.action === 'account-recovery-confirm') {
+    const email = String(data.email || '').trim().toLowerCase(); const code = String(data.code || '').trim(); const password = String(data.password || '');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !/^\d{6}$/.test(code) || password.length < 8) return json({ error:'Completa el correo, código de 6 dígitos y una contraseña de mínimo 8 caracteres.' },400);
+    const tokens = await env.DB.prepare("SELECT t.*,u.username,b.code AS business_code FROM pos_password_reset_tokens t JOIN pos_users u ON u.id=t.user_id JOIN pos_businesses b ON b.id=t.business_id WHERE lower(u.email)=? AND t.used_at IS NULL AND t.expires_at>? AND b.status='active' ORDER BY t.id DESC").bind(email,now()).all<any>();
+    let valid:any = null; for (const row of tokens.results || []) if (await validPassword(code,row.code_hash)) { valid=row; break; }
+    if (!valid) return json({ error:'El código es inválido o venció. Solicita uno nuevo.' },400);
+    await env.DB.transaction(async db => { await db.prepare('UPDATE pos_users SET password_hash=? WHERE id=? AND business_id=?').bind(await hashPassword(password),valid.user_id,valid.business_id).run(); await db.prepare('UPDATE pos_password_reset_tokens SET used_at=? WHERE id=?').bind(now(),valid.id).run(); });
+    return json({ ok:true, username:valid.username, businessCode:valid.business_code, message:`Contraseña actualizada. Tu usuario es ${valid.username}.` });
+  }
+  if (data.action === 'request-recovery') {
+    const email = String(data.email || '').trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json({ error: 'Escribe el correo registrado.' }, 400);
+    const accounts = await env.DB.prepare("SELECT u.id,u.business_id,u.username,b.code AS business_code FROM pos_users u JOIN pos_businesses b ON b.id=u.business_id WHERE lower(u.email)=? AND b.status='active' AND u.role='owner'").bind(email).all<any>();
+    for (const account of accounts.results || []) { const code = String(Math.floor(100000 + Math.random()*900000)); await env.DB.prepare('DELETE FROM pos_password_reset_tokens WHERE business_id=? AND user_id=?').bind(account.business_id, account.id).run(); await env.DB.prepare('INSERT INTO pos_password_reset_tokens (business_id,user_id,code_hash,expires_at) VALUES (?,?,?,?)').bind(account.business_id, account.id, await hashPassword(code), new Date(Date.now() + 15 * 60 * 1000).toISOString()).run(); await sendRecoveryEmail(email, account.username, account.business_code, code); }
     return json({ ok: true, message: 'Si los datos coinciden, recibirás un código de recuperación.' });
   }
   if (data.action === 'confirm-recovery') {
-    const businessCode = String(data.businessCode || '').trim().toUpperCase();
+    const email = String(data.email || '').trim().toLowerCase(); const businessCode = String(data.businessCode || '').trim().toUpperCase();
     const code = String(data.code || '').trim();
     const password = String(data.password || '');
-    if (!/^[A-Z0-9-]{6,40}$/.test(businessCode) || !/^\d{6}$/.test(code) || password.length < 8) return json({ error: 'Completa el código y una contraseña de mínimo 8 caracteres.' }, 400);
-    const account = await env.DB.prepare("SELECT u.id,u.business_id,u.username FROM pos_users u JOIN pos_businesses b ON b.id=u.business_id WHERE b.code=? AND b.status='active' AND u.role='owner' ORDER BY u.id LIMIT 1").bind(businessCode).first<any>();
+    if ((!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && !/^[A-Z0-9-]{6,40}$/.test(businessCode)) || !/^\d{6}$/.test(code) || password.length < 8) return json({ error: 'Completa el correo, código y una contraseña de mínimo 8 caracteres.' }, 400);
+    const account = await env.DB.prepare("SELECT u.id,u.business_id,u.username FROM pos_users u JOIN pos_businesses b ON b.id=u.business_id WHERE (lower(u.email)=? OR b.code=?) AND b.status='active' AND u.role='owner' ORDER BY u.id LIMIT 1").bind(email,businessCode).first<any>();
     if (!account) return json({ error: 'No pudimos validar la solicitud.' }, 400);
-    const reset = await env.DB.prepare("SELECT * FROM pos_password_reset_tokens WHERE business_id=? AND user_id=? AND used_at IS NULL AND expires_at>? ORDER BY created_at DESC LIMIT 1").bind(account.business_id, account.id, now()).first<any>();
+    const reset = await env.DB.prepare("SELECT * FROM pos_password_reset_tokens WHERE business_id=? AND user_id=? AND used_at IS NULL AND expires_at>? ORDER BY id DESC LIMIT 1").bind(account.business_id, account.id, now()).first<any>();
     if (!reset || !(await validPassword(code, reset.code_hash))) return json({ error: 'El código es inválido o venció. Solicita uno nuevo.' }, 400);
     await env.DB.transaction(async db => {
       await db.prepare('UPDATE pos_users SET password_hash=? WHERE id=? AND business_id=?').bind(await hashPassword(password), account.id, account.business_id).run();
