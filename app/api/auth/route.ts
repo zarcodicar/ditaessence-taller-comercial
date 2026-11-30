@@ -4,7 +4,8 @@ import { DEFAULT_RECEIPT_SETTINGS, receiptSettings } from '../../receipt-setting
 
 const SESSION = 'cellhouse_session';
 const SETUP_TOKEN = process.env.SETUP_TOKEN?.trim() || '';
-const PROVISIONING_KEY = process.env.PROVISIONING_KEY?.trim() || '';
+const PROVISIONING_KEY = process.env.PROVISIONING_KEY?.trim() || process.env.TALLER_PROVISION_KEY?.trim() || '';
+const PLATFORM_URL = (process.env.PLATFORM_URL?.trim() || 'https://ditapos.com').replace(/\/$/, '');
 // Solo se habilita en la instalación aislada que usamos como demostración.
 // Las instalaciones de clientes no definen esta variable y conservan su acceso
 // normal con usuario y contraseña.
@@ -43,6 +44,7 @@ const newlyIntroducedDuplicate = (savedProducts: any[], incomingProducts: any[])
 };
 const bytes = (length: number) => crypto.getRandomValues(new Uint8Array(length));
 const token = (length = 32) => Array.from(bytes(length), byte => byte.toString(16).padStart(2, '0')).join('');
+const recoveryCode = () => String(100000 + Math.floor(Math.random() * 900000));
 const provisionAuthorized = (request: Request) => {
   const supplied = String(request.headers.get('authorization') || '').replace(/^Bearer\s+/i, '');
   if (!PROVISIONING_KEY || supplied.length !== PROVISIONING_KEY.length) return false;
@@ -196,6 +198,7 @@ async function initializeTables() {
     env.DB.prepare('CREATE TABLE IF NOT EXISTS pos_users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, username TEXT NOT NULL, password_hash TEXT NOT NULL, role TEXT NOT NULL, permissions TEXT NOT NULL DEFAULT \'[]\', created_at TEXT NOT NULL)'),
     env.DB.prepare("CREATE TABLE IF NOT EXISTS pos_employees (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, phone TEXT NOT NULL DEFAULT '', document TEXT NOT NULL DEFAULT '', position TEXT NOT NULL DEFAULT '', is_technician INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"),
     env.DB.prepare('CREATE TABLE IF NOT EXISTS pos_sessions (id TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires_at TEXT NOT NULL, created_at TEXT NOT NULL)'),
+    env.DB.prepare('CREATE TABLE IF NOT EXISTS pos_password_reset_tokens (id BIGSERIAL PRIMARY KEY, business_id BIGINT NOT NULL, user_id BIGINT NOT NULL, code_hash TEXT NOT NULL, expires_at TEXT NOT NULL, used_at TEXT, created_at TEXT NOT NULL)'),
     env.DB.prepare("CREATE TABLE IF NOT EXISTS pos_notifications (id INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT NOT NULL, severity TEXT NOT NULL DEFAULT 'info', message TEXT NOT NULL, actor_name TEXT NOT NULL, entity_type TEXT, entity_id TEXT, details TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL, read_at TEXT)"),
     env.DB.prepare("CREATE TABLE IF NOT EXISTS pos_cash_shifts (id INTEGER PRIMARY KEY AUTOINCREMENT, status TEXT NOT NULL, opened_by_user_id INTEGER NOT NULL, opened_by_name TEXT NOT NULL, opening_amount INTEGER NOT NULL DEFAULT 0, cash_sales INTEGER NOT NULL DEFAULT 0, card_sales INTEGER NOT NULL DEFAULT 0, transfer_sales INTEGER NOT NULL DEFAULT 0, other_sales INTEGER NOT NULL DEFAULT 0, sales_count INTEGER NOT NULL DEFAULT 0, units_sold INTEGER NOT NULL DEFAULT 0, cash_entries INTEGER NOT NULL DEFAULT 0, cash_outs INTEGER NOT NULL DEFAULT 0, expected_amount INTEGER, counted_amount INTEGER, difference INTEGER, opened_at TEXT NOT NULL, closed_by_user_id INTEGER, closed_by_name TEXT, closed_at TEXT)"),
     env.DB.prepare("CREATE TABLE IF NOT EXISTS pos_cash_movements (id INTEGER PRIMARY KEY AUTOINCREMENT, shift_id INTEGER NOT NULL, type TEXT NOT NULL, amount INTEGER NOT NULL, reason TEXT NOT NULL, actor_name TEXT NOT NULL, created_at TEXT NOT NULL)"),
@@ -520,6 +523,34 @@ export async function POST(request: Request) {
     const result = await env.DB.prepare('UPDATE pos_businesses SET status=?,updated_at=? WHERE code=?').bind(status,now(),businessCode).run();
     if (!result.meta.changes) return json({ error: 'No encontramos el negocio indicado.' }, 404);
     return json({ ok: true, businessCode, status });
+  }
+  if (data.action === 'request-recovery') {
+    const businessCode = String(data.businessCode || '').trim().toUpperCase();
+    const email = String(data.email || '').trim().toLowerCase();
+    if (!/^[A-Z0-9-]{6,40}$/.test(businessCode) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json({ error: 'Escribe el correo registrado.' }, 400);
+    const account = await env.DB.prepare("SELECT u.id,u.business_id,u.username FROM pos_users u JOIN pos_businesses b ON b.id=u.business_id WHERE b.code=? AND b.status='active' AND u.role='owner' ORDER BY u.id LIMIT 1").bind(businessCode).first<any>();
+    if (!account) return json({ ok: true, message: 'Si los datos coinciden, recibirás un código de recuperación.' });
+    const code = recoveryCode();
+    const response = await fetch(`${PLATFORM_URL}/api/internal/taller/recovery-email`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${PROVISIONING_KEY}` }, body: JSON.stringify({ businessCode, email, username: account.username, code }) });
+    if (!response.ok) return json({ error: 'No fue posible enviar el correo de recuperación. Intenta nuevamente.' }, 502);
+    await env.DB.prepare('DELETE FROM pos_password_reset_tokens WHERE business_id=? AND user_id=?').bind(account.business_id, account.id).run();
+    await env.DB.prepare('INSERT INTO pos_password_reset_tokens (business_id,user_id,code_hash,expires_at,created_at) VALUES (?,?,?,?,?)').bind(account.business_id, account.id, await hashPassword(code), new Date(Date.now() + 15 * 60 * 1000).toISOString(), now()).run();
+    return json({ ok: true, message: 'Si los datos coinciden, recibirás un código de recuperación.' });
+  }
+  if (data.action === 'confirm-recovery') {
+    const businessCode = String(data.businessCode || '').trim().toUpperCase();
+    const code = String(data.code || '').trim();
+    const password = String(data.password || '');
+    if (!/^[A-Z0-9-]{6,40}$/.test(businessCode) || !/^\d{6}$/.test(code) || password.length < 8) return json({ error: 'Completa el código y una contraseña de mínimo 8 caracteres.' }, 400);
+    const account = await env.DB.prepare("SELECT u.id,u.business_id,u.username FROM pos_users u JOIN pos_businesses b ON b.id=u.business_id WHERE b.code=? AND b.status='active' AND u.role='owner' ORDER BY u.id LIMIT 1").bind(businessCode).first<any>();
+    if (!account) return json({ error: 'No pudimos validar la solicitud.' }, 400);
+    const reset = await env.DB.prepare("SELECT * FROM pos_password_reset_tokens WHERE business_id=? AND user_id=? AND used_at IS NULL AND expires_at>? ORDER BY created_at DESC LIMIT 1").bind(account.business_id, account.id, now()).first<any>();
+    if (!reset || !(await validPassword(code, reset.code_hash))) return json({ error: 'El código es inválido o venció. Solicita uno nuevo.' }, 400);
+    await env.DB.transaction(async db => {
+      await db.prepare('UPDATE pos_users SET password_hash=? WHERE id=? AND business_id=?').bind(await hashPassword(password), account.id, account.business_id).run();
+      await db.prepare('UPDATE pos_password_reset_tokens SET used_at=? WHERE id=?').bind(now(), reset.id).run();
+    });
+    return json({ ok: true, username: account.username, message: 'Contraseña actualizada. Ya puedes ingresar.' });
   }
   if (data.action === 'demo-login') {
     if (!DEMO_MODE) return json({ error: 'La demostración no está disponible en esta instalación.' }, 404);
