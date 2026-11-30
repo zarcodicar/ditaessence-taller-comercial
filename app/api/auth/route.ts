@@ -17,9 +17,28 @@ const defaultPermissions = ['Punto de venta', 'Inventario', 'Caja y movimientos'
 const servicePermission = 'Órdenes de servicio';
 const returnsPermission = 'Devoluciones y ajustes';
 const serviceStatuses = ['Recibido', 'Esperando respuesta del cliente', 'Reparado / listo para entregar', 'Entregado', 'Sin reparación'];
-const json = (body: unknown, status = 200, headers: HeadersInit = {}) => Response.json(body, { status, headers });
+const responseSecurityHeaders = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'strict-origin-when-cross-origin', 'Permissions-Policy': 'camera=(), microphone=(), geolocation=()' };
+const json = (body: unknown, status = 200, headers: HeadersInit = {}) => { const combined = new Headers(responseSecurityHeaders); new Headers(headers).forEach((value, key) => combined.set(key, value)); return Response.json(body, { status, headers: combined }); };
 const cop = (value: number) => new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP', maximumFractionDigits: 0 }).format(value);
 const now = () => new Date().toISOString();
+const requestBuckets = new Map<string, { count: number; resetAt: number }>();
+const recoveryActions = new Map<string, [string, number, number]>([
+  ['request-recovery', ['recovery-request', 8, 60 * 60 * 1000]],
+  ['confirm-recovery', ['recovery-confirm', 12, 60 * 60 * 1000]],
+  ['account-recovery-request', ['recovery-request', 8, 60 * 60 * 1000]],
+  ['account-recovery-confirm', ['recovery-confirm', 12, 60 * 60 * 1000]],
+  ['login', ['login', 15, 15 * 60 * 1000]],
+]);
+function limitPublicAction(request: Request, action: string) {
+  const config = recoveryActions.get(action); if (!config) return null;
+  const nowMs = Date.now();
+  if (requestBuckets.size > 5_000) for (const [key, value] of requestBuckets) if (value.resetAt <= nowMs) requestBuckets.delete(key);
+  const ip = String(request.headers.get('x-forwarded-for') || '').split(',')[0].trim() || 'unknown';
+  const [name, max, windowMs] = config; const key = `${name}:${ip}`; const bucket = requestBuckets.get(key);
+  if (!bucket || nowMs >= bucket.resetAt) { requestBuckets.set(key, { count: 1, resetAt: nowMs + windowMs }); return null; }
+  bucket.count += 1; if (bucket.count <= max) return null;
+  return json({ error: 'Demasiados intentos. Espera unos minutos e intenta nuevamente.' }, 429, { 'Retry-After': String(Math.max(1, Math.ceil((bucket.resetAt - nowMs) / 1000))) });
+}
 const productCode = (product: any) => {
   const code = String(product?.barcode || product?.sku || '').trim().toLocaleUpperCase('es');
   return code && code !== 'SIN-CÓDIGO' ? code : '';
@@ -502,6 +521,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   try {
   await tables(); const data = await request.json<any>();
+  const limited = limitPublicAction(request, String(data?.action || '')); if (limited) return limited;
   if (data.action === 'provision-business') {
     if (!provisionAuthorized(request)) return json({ error: 'No autorizado.' }, 401);
     const businessCode = String(data.businessCode || '').trim().toUpperCase().slice(0, 40);
