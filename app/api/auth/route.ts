@@ -559,11 +559,10 @@ export async function POST(request: Request) {
     if (account) {
       const code = String(Math.floor(100000 + Math.random()*900000));
       const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
-      await env.DB.prepare('DELETE FROM pos_password_reset_tokens WHERE business_id=? AND user_id=?').bind(account.business_id, account.id).run();
       await env.DB.prepare('INSERT INTO pos_password_reset_tokens (business_id,user_id,code_hash,expires_at,created_at) VALUES (?,?,?,?,?)').bind(account.business_id, account.id, await hashPassword(code), expiresAt, now()).run();
       const response = await fetch(`${PLATFORM_URL}/api/internal/taller/recovery-email`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${PROVISIONING_KEY}` }, body: JSON.stringify({ businessCode, email, username: account.username, code }) });
       if (!response.ok) {
-        await env.DB.prepare('DELETE FROM pos_password_reset_tokens WHERE business_id=? AND user_id=?').bind(account.business_id, account.id).run();
+        await env.DB.prepare('DELETE FROM pos_password_reset_tokens WHERE business_id=? AND user_id=? AND expires_at=?').bind(account.business_id, account.id, expiresAt).run();
         const details = await response.json().catch(() => ({} as any));
         console.error('Taller recovery email failed:', response.status, details?.error || 'platform error');
         return json({ error: 'No pudimos enviar el correo. Verifica que el correo corresponda al propietario y vuelve a intentar.' }, 502);
@@ -578,11 +577,13 @@ export async function POST(request: Request) {
     if ((!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && !/^[A-Z0-9-]{6,40}$/.test(businessCode)) || !/^\d{6}$/.test(code) || password.length < 8) return json({ error: 'Completa el correo, código y una contraseña de mínimo 8 caracteres.' }, 400);
     const account = await env.DB.prepare("SELECT u.id,u.business_id,u.username FROM pos_users u JOIN pos_businesses b ON b.id=u.business_id WHERE b.code=? AND b.status='active' AND u.role='owner' ORDER BY u.id LIMIT 1").bind(businessCode).first<any>();
     if (!account) return json({ error: 'No pudimos validar la solicitud.' }, 400);
-    const reset = await env.DB.prepare("SELECT * FROM pos_password_reset_tokens WHERE business_id=? AND user_id=? AND used_at IS NULL AND expires_at>? ORDER BY id DESC LIMIT 1").bind(account.business_id, account.id, now()).first<any>();
-    if (!reset || !(await validPassword(code, reset.code_hash))) return json({ error: 'El código es inválido o venció. Solicita uno nuevo.' }, 400);
+    const resets = await env.DB.prepare("SELECT * FROM pos_password_reset_tokens WHERE business_id=? AND user_id=? AND used_at IS NULL AND expires_at>? ORDER BY id DESC").bind(account.business_id, account.id, now()).all<any>();
+    let reset:any = null;
+    for (const candidate of resets.results || []) if (await validPassword(code, candidate.code_hash)) { reset = candidate; break; }
+    if (!reset) return json({ error: 'El código es inválido o venció. Solicita uno nuevo.' }, 400);
     await env.DB.transaction(async db => {
       await db.prepare('UPDATE pos_users SET password_hash=? WHERE id=? AND business_id=?').bind(await hashPassword(password), account.id, account.business_id).run();
-      await db.prepare('UPDATE pos_password_reset_tokens SET used_at=? WHERE id=?').bind(now(), reset.id).run();
+      await db.prepare('UPDATE pos_password_reset_tokens SET used_at=? WHERE business_id=? AND user_id=? AND used_at IS NULL').bind(now(), account.business_id, account.id).run();
     });
     return json({ ok: true, username: account.username, message: 'Contraseña actualizada. Ya puedes ingresar.' });
   }
