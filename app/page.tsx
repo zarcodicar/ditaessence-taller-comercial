@@ -431,6 +431,7 @@ function Login({ onLogin, initialError = '' }: { onLogin: (user: any, cashShift?
           {mode === 'login' && <button type="button" className="auth-recovery-toggle" onClick={() => setRecovering(value => !value)}>Olvidé mi contraseña o usuario</button>}
           {recovering && <div className="auth-recovery-panel"><p>Te enviaremos al correo tu usuario y un código para cambiar la contraseña.</p><Field label="Correo registrado" value={recoveryEmail} onChange={setRecoveryEmail} placeholder="correo@negocio.com" type="email" /><Button type="button" disabled={busy} className="w-full" onClick={requestRecovery}>Enviar código</Button><Field label="Código recibido" value={recoveryCode} onChange={setRecoveryCode} placeholder="6 dígitos" /><NoAutofillField purpose="recovery-password" label="Nueva contraseña" value={recoveryPassword} onChange={setRecoveryPassword} placeholder="Mínimo 8 caracteres" type="password" /><Button type="button" disabled={busy} className="w-full" onClick={confirmRecovery}>Cambiar contraseña</Button>{recoveryMessage && <p className="auth-error">{recoveryMessage}</p>}</div>}
           <PwaInstallButton full />
+          <div className="auth-security-foot"><span>♡ Seguridad SSL</span><span>☁ Sincronización en tiempo real</span></div>
         </>}
       </form>
     </section>
