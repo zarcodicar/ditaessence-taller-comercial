@@ -2144,7 +2144,7 @@ function ServiceReceipt({ order, settings, copy }: any) {
   return (
     <section className="service-receipt print-receipt">
       <header>
-        <img className="service-receipt-logo" src="/dtc-stage.svg" alt="Logo de DTC Stage" />
+        <img className="service-receipt-logo" src="/ditapos-logo-oficial.png" alt="Logo de DitaPOS" />
         <b>{settings.businessName}</b>
         {settings.address && <span>{settings.address}</span>}
         {settings.phone && <span>Tel. {settings.phone}</span>}

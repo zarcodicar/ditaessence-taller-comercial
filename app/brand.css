@@ -1,0 +1,14 @@
+/* El logotipo corporativo es horizontal: se conserva completo en espacios compactos. */
+.system-logo,
+.mobile-brand-mark,
+.auth-brand,
+.auth-showcase-logo,
+.service-receipt-logo {
+  object-fit: contain !important;
+  background: #fff !important;
+}
+
+.mobile-brand-mark {
+  border: 1px solid rgba(22, 141, 229, .55);
+  border-radius: .5rem;
+}

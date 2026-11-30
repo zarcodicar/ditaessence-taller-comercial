@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from 'next';
 import './globals.css';
+import './brand.css';
 
 export const metadata: Metadata = {
   title: 'DTC Stage',
@@ -7,7 +8,7 @@ export const metadata: Metadata = {
   manifest: '/manifest.webmanifest',
   applicationName: 'DTC Stage',
   appleWebApp: { capable: true, statusBarStyle: 'black-translucent', title: 'DTC Stage' },
-  icons: { icon: '/dtc-stage.svg', apple: '/dtc-stage.svg' },
+  icons: { icon: '/ditapos-logo-oficial.png', apple: '/ditapos-logo-oficial.png' },
 };
 
 export const viewport: Viewport = { width: 'device-width', initialScale: 1, viewportFit: 'cover', themeColor: '#0B3262' };

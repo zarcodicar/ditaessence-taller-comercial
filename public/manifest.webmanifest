@@ -11,6 +11,6 @@
   "lang": "es-CO",
   "categories": ["business", "finance", "productivity"],
   "icons": [
-    { "src": "/dtc-stage.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+    { "src": "/ditapos-logo-oficial.png", "sizes": "1536x1024", "type": "image/png", "purpose": "any" }
   ]
 }
