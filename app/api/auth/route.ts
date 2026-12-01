@@ -538,7 +538,11 @@ export async function POST(request: Request) {
     const created = await env.DB.transaction(async db => {
       const existing = await db.prepare('SELECT id FROM pos_businesses WHERE code=?').bind(businessCode).first<any>();
       if (existing) return null;
-      const business = await db.prepare("INSERT INTO pos_businesses (code,name,status,plan,created_at,updated_at) VALUES (?,?,'active','monthly',?,?) RETURNING id").bind(businessCode,businessName,now(),now()).first<any>();
+      const insertBusiness = () => db.prepare("INSERT INTO pos_businesses (code,name,status,plan,created_at,updated_at) VALUES (?,?,'active','monthly',?,?) ON CONFLICT (id) DO NOTHING RETURNING id")
+        .bind(businessCode,businessName,now(),now()).first<{ id: number }>();
+      let business = await insertBusiness();
+      // The demo reserves its ID explicitly without advancing the PostgreSQL sequence.
+      if (!business) business = await insertBusiness();
       const businessId = Number(business?.id);
       if (!businessId) throw new Error('No fue posible crear el negocio.');
       const owner = await db.prepare("INSERT INTO pos_users (business_id,name,username,email,password_hash,role,permissions,created_at) VALUES (?,?,?,?,?,'owner','[]',?) RETURNING id").bind(businessId,ownerName,username,String(data.ownerEmail || '').trim().toLowerCase(),await hashPassword(password),now()).first<any>();
