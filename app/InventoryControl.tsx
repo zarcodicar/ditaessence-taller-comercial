@@ -1,6 +1,6 @@
 'use client';
 
-import { ChangeEvent, useMemo, useState } from 'react';
+import { ChangeEvent, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   Barcode,
@@ -41,6 +41,7 @@ const codeKey = (product: any) => {
 
 export function InventoryControl({
   products,
+  openOnEntry = false,
   categories = [],
   addCategory,
   renameCategory,
@@ -62,7 +63,13 @@ export function InventoryControl({
   const [query, setQuery] = useState('');
   const [form, setForm] = useState(blank());
   const [formError, setFormError] = useState('');
-  const [editing, setEditing] = useState<any>(null);
+  const [editing, setEditing] = useState<any>(() => openOnEntry && canManage ? 'new' : null);
+  const productActionRef = useRef<HTMLElement | null>(null);
+  const productNameRef = useRef<HTMLInputElement>(null);
+  const editorOpen = Boolean(editing && canManage);
+  useEffect(() => {
+    if (editorOpen) productNameRef.current?.focus();
+  }, [editorOpen]);
   const [creatingCategory, setCreatingCategory] = useState(false);
   const [editingCategory, setEditingCategory] = useState<string | null>(null);
   const [newCategory, setNewCategory] = useState('');
@@ -105,20 +112,27 @@ export function InventoryControl({
       .filter(([, matchingProducts]) => matchingProducts.length > 1)
       .map(([code, matchingProducts]) => ({ code, products: matchingProducts }));
   }, [products]);
-  const healthy = low === 0 && depleted === 0;
+  const healthy = products.length > 0 && low === 0 && depleted === 0;
   const close = () => {
     setEditing(null);
     setForm(blank());
     setFormError('');
+    requestAnimationFrame(() => {
+      const trigger = productActionRef.current;
+      if (trigger?.isConnected) trigger.focus();
+      else document.querySelector<HTMLButtonElement>('.inventory-title-actions .inventory-primary')?.focus();
+    });
   };
   const openNew = () => {
     if (!canManage) return;
+    productActionRef.current = document.activeElement as HTMLElement | null;
     setEditing('new');
     setForm(blank());
     setFormError('');
   };
   const openEdit = (product: any) => {
     if (!canManage) return;
+    productActionRef.current = document.activeElement as HTMLElement | null;
     setEditing(product);
     setFormError('');
     setForm({
@@ -447,14 +461,14 @@ export function InventoryControl({
               Borrar seleccionados
             </Button>
           )}
-          <span
+          {products.length > 0 && <span
             className={`inventory-health ${healthy ? 'healthy' : 'warning'}`}
           >
             {healthy ? 'Inventario sano' : 'Atención requerida'}
-          </span>
+          </span>}
         </div>
       </div>
-      <div className={`inventory-banner ${healthy ? 'healthy' : 'warning'}`}>
+      {products.length > 0 && <div className={`inventory-banner ${healthy ? 'healthy' : 'warning'}`}>
         <b>{healthy ? 'Inventario sano' : 'Revisa el inventario'}</b>
         <span>
           {query
@@ -463,7 +477,7 @@ export function InventoryControl({
               ? 'No hay productos bajos ni agotados.'
               : `${low + depleted} productos requieren tu atención.`}
         </span>
-      </div>
+      </div>}
       <div className="inventory-table-wrap">
         <table
           className={`inventory-table ${canSeeCosts ? '' : 'inventory-worker-table'} ${canManage ? '' : 'inventory-readonly-table'}`}
@@ -604,19 +618,34 @@ export function InventoryControl({
           </tbody>
         </table>
         {list.length === 0 && (
-          <div className="inventory-empty">
-            No encontramos productos con esos criterios.
+          <div className="inventory-empty workflow-state">
+            <p>{products.length ? "No encontramos productos con esos criterios." : "Aún no tienes productos en el inventario."}</p>
+            {!products.length && canManage && <Button onClick={openNew}>Agregar primer producto</Button>}
           </div>
         )}
       </div>
       {canManage && editing && (
         <div className="inventory-modal-backdrop">
-          <div className="inventory-modal">
+            <div className="inventory-modal" role="dialog" aria-modal="true" aria-labelledby="inventory-editor-title" onKeyDown={event => {
+              if (event.key === 'Escape') {
+                event.preventDefault();
+                close();
+              }
+              if (event.key !== 'Tab') return;
+              const controls = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('button, input, select, textarea, a[href]'))
+                .filter(control => !control.matches(':disabled') && control.tabIndex >= 0 && control.getClientRects().length);
+              const first = controls[0];
+              const last = controls.at(-1);
+              if (event.shiftKey ? document.activeElement === first : document.activeElement === last) {
+                event.preventDefault();
+                (event.shiftKey ? last : first)?.focus();
+              }
+            }}>
             <div className="inventory-modal-heading">
               <div>
-                <h3>
+                <h3 id="inventory-editor-title">
                   {editing === 'new'
-                    ? 'Entrada de inventario'
+                    ? 'Agregar producto'
                     : 'Editar producto'}
                 </h3>
                 <p>
@@ -660,6 +689,7 @@ export function InventoryControl({
                   <label key={key}>
                     {label}
                     <input
+                      ref={key === 'name' ? productNameRef : undefined}
                       type={
                         ['cost', 'price', 'stock', 'min'].includes(key)
                           ? 'number'

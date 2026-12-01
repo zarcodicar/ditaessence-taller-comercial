@@ -13,10 +13,20 @@ const money = new Intl.NumberFormat("es-CO", {
 });
 const moneyInput = (value: string | number) => { const digits = String(value ?? '').replace(/\D/g, ''); return digits ? `$ ${Number(digits).toLocaleString('es-CO')}` : ''; };
 
-export function PointOfSale({ cashOpen, products, cart, cartPrices = {}, setCartPrice, total, search, setSearch, add, setQty, checkout, receiptSettings = DEFAULT_RECEIPT_SETTINGS, onNotice, onCashShift }: any) {
+export function PointOfSale({ cashOpen, products, cart, cartPrices = {}, setCartPrice, total, search, setSearch, add, setQty, checkout, receiptSettings = DEFAULT_RECEIPT_SETTINGS, onNotice, onCashShift, onFirstProduct, onOpenCash }: any) {
   const receipt = normalizeReceiptSettings(receiptSettings);
   const scanRef = useRef<HTMLInputElement>(null);
   const cartRef = useRef<HTMLElement>(null);
+  const [cartInView, setCartInView] = useState(false);
+  useEffect(() => {
+    const cartPanel = cartRef.current;
+    if (!cartPanel || !('IntersectionObserver' in window)) return;
+    const observer = new IntersectionObserver(([entry]) => setCartInView(entry.isIntersecting), {
+      rootMargin: '0px 0px 72px 0px',
+    });
+    observer.observe(cartPanel);
+    return () => observer.disconnect();
+  }, []);
   const receiptOpenedAt = useRef(0);
   const [filter, setFilter] = useState("Todos");
   const [payment, setPayment] = useState("Efectivo");
@@ -136,11 +146,11 @@ export function PointOfSale({ cashOpen, products, cart, cartPrices = {}, setCart
   return (
     <div className="pos-layout">
       <section className="pos-products">
-        {!cashOpen && <div className="pos-cash-required">La caja está cerrada. Abre caja antes de registrar ventas.</div>}
+        {!cashOpen && products.length > 0 && <div className="pos-cash-required workflow-inline"><span>La caja está cerrada. Abre un turno para cobrar.</span>{onOpenCash && <Button variant="outline" onClick={onOpenCash}>Abrir caja</Button>}</div>}
         <div className="pos-search-row">
           <label className="pos-search">
             <Search />
-            <input ref={scanRef} value={search} onChange={(e) => setSearch(e.target.value)} onKeyDown={scan} autoComplete="off" placeholder="Escanea un código o busca por nombre..." />
+            <input ref={scanRef} value={search} onChange={(e) => setSearch(e.target.value)} onKeyDown={scan} autoComplete="off" aria-label="Buscar producto por nombre o código" placeholder="Nombre o código" />
             <span>
               <Barcode /> Lector listo
             </span>
@@ -181,9 +191,9 @@ export function PointOfSale({ cashOpen, products, cart, cartPrices = {}, setCart
             </article>
           ))}
         </div>
-        {!list.length && <div className="pos-no-results">No se encontraron productos.</div>}
+        {!list.length && <div className="pos-no-results workflow-state">{products.length ? <p>{search.trim() ? "No encontramos productos con esa búsqueda." : "No hay productos para este filtro."}</p> : <><p>Agrega un producto con precio y existencias para empezar.</p>{onFirstProduct && <Button onClick={onFirstProduct}>Agregar primer producto</Button>}</>}</div>}
       </section>
-      <aside ref={cartRef} className="pos-cart">
+      <aside ref={cartRef} id="pos-cart" className="pos-cart" aria-label="Carrito de venta" tabIndex={-1}>
         <div className="pos-cart-title">
           <div>
             <ShoppingCart />
@@ -290,20 +300,19 @@ export function PointOfSale({ cashOpen, products, cart, cartPrices = {}, setCart
           ) : (
             <div className="pos-empty">
               <Barcode />
-              <p>Escanea un producto para iniciar la venta.</p>
+              <p>{products.length ? "Escanea o agrega un producto para iniciar la venta." : "Aquí aparecerán los productos de la venta."}</p>
             </div>
           )}
         </div>
       </aside>
-      {lines.length > 0 && (
+      {lines.length > 0 && !cartInView && !receiptOpen && (
         <button
           className="mobile-cart-dock"
-          onClick={() =>
-            cartRef.current?.scrollIntoView({
-              behavior: "smooth",
-              block: "start",
-            })
-          }
+          aria-controls="pos-cart"
+          onClick={() => {
+            cartRef.current?.focus({ preventScroll: true });
+            cartRef.current?.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" });
+          }}
         >
           <span>
             <ShoppingCart />

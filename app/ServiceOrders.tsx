@@ -644,15 +644,15 @@ export function ServiceOrders({
           ))}
         </div>
       ) : (
-        <p className="service-empty">
-          {listMode === 'all'
+        <div className="service-empty workflow-state">
+          {!orders.length && listMode === 'all' && !search && !status && !date ? <><p>Aún no hay órdenes de servicio. Registra el primer equipo para empezar.</p><Button onClick={openCreate}>Nueva orden</Button></> : <p>{listMode === 'all'
             ? 'No hay órdenes registradas con este filtro.'
             : listMode === 'history'
             ? 'No hay órdenes finalizadas con este filtro.'
             : listMode === 'ready'
               ? 'No hay órdenes listas para entregar con este filtro.'
-              : 'No hay órdenes dentro del taller con este filtro.'}
-        </p>
+              : 'No hay órdenes dentro del taller con este filtro.'}</p>}
+        </div>
       )}</>}
       {managementLookupOpen && (
         <OrderLookupModal

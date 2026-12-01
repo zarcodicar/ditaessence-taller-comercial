@@ -720,3 +720,27 @@ body :not(code):not(pre):not(kbd):not(samp) {
 /* Evita que estilos del tema oscuro se filtren dentro del recibo. */
 .returns-receipt-copy,.returns-receipt-copy header,.returns-receipt-copy header>*{background:#fff!important;color:#111!important}.returns-receipt-copy header{border-bottom:2px solid #111!important}.returns-receipt-copy header small,.returns-receipt-copy .returns-receipt-meta p span{color:#475569!important}.returns-receipt-copy .returns-copy-label{border-color:#111!important}.returns-print-second{display:none}.returns-receipt-sheet{display:block;max-width:390px;margin:0 auto}.returns-receipt-modal{width:min(470px,96vw)}
 @media print{.returns-print-second{display:block!important}.returns-receipt-sheet{max-width:none!important;margin:0!important}.returns-receipt-copy,.returns-receipt-copy header,.returns-receipt-copy header>*{background:#fff!important;color:#000!important}.returns-receipt-copy:first-child{break-after:page!important;page-break-after:always!important}.returns-print-second .returns-receipt-copy{break-after:auto!important;page-break-after:auto!important}}
+/* Consistent action states for sales, inventory and service intake. */
+.workflow-state{display:grid;gap:.7rem;justify-items:start;text-align:left;line-height:1.5}
+.workflow-state p,.workflow-inline p{margin:0}
+.workflow-state button,.workflow-inline button{min-height:2.65rem}
+.workflow-inline{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:.65rem}
+.pos-no-results.workflow-state,.inventory-empty.workflow-state,.service-empty.workflow-state{padding:1rem 1.15rem;border:1px solid #3b4a5d;border-radius:.8rem;background:#182230;color:#e0e8f2}
+.pos-cart:focus-visible,.workflow-state button:focus-visible,.workflow-inline button:focus-visible,.mobile-cart-dock:focus-visible{outline:2px solid #a7e64a;outline-offset:3px}
+.inventory-table :is(th,td),.sales-table :is(th,td),.cash-history-row{font-variant-numeric:tabular-nums}
+@media(min-width:701px) and (max-width:1100px){
+  .app-content:has(.mobile-cart-dock){padding-bottom:6rem}
+  .mobile-cart-dock{position:fixed;right:1.25rem;bottom:1rem;z-index:45;display:flex;align-items:center;gap:1rem;min-height:3.15rem;padding:.65rem 1rem;border:1px solid #8ca0b8;border-radius:.8rem;background:#f8fafc;color:#0a1520;box-shadow:0 8px 24px #0005}
+  .mobile-cart-dock span{display:flex;align-items:center;gap:.35rem}.mobile-cart-dock svg{width:1.1rem}
+}
+@media(max-width:440px){
+  .app-header .header-actions>.pwa-install{display:none}
+  .app-header h1{white-space:normal;line-height:1.12;overflow-wrap:break-word}
+}
+.pos-search input{min-width:0}
+main.min-h-screen :is(.pos-search,.sales-search,.inventory-search,.inventory-form) input::placeholder{color:#a9b7c9!important;opacity:1}
+.pos-availability,.pos-card p,.pos-empty p,.pos-cart-title small,.inventory-modal-heading p,.cash-open>p{color:#b7c4d4!important}
+@media(max-width:440px){
+  .app-header .account-avatar{display:none}
+  .app-header h1{overflow-wrap:normal;word-break:normal;text-wrap:balance}
+}
