@@ -110,6 +110,11 @@ const demoSales = [
 async function seedDemoData() {
   const businessId = 1;
   await env.DB.transaction(async db => {
+    // Cada apertura arranca desde la misma demostración. Durante la visita se
+    // puede operar normalmente; el siguiente ingreso recupera este estado.
+    for (const table of ['pos_returns','pos_service_photos','pos_technician_settlement_items','pos_technician_settlements','pos_service_parts','pos_service_payments','pos_service_order_events','pos_service_orders','pos_service_technician_commissions','pos_service_settings','pos_employees','pos_employee_payroll','pos_cash_movements','pos_cash_shifts','pos_notifications','pos_synced_sales','pos_business_state','pos_sessions']) {
+      await db.prepare(`DELETE FROM ${table} WHERE business_id=?`).bind(businessId).run();
+    }
     await db.prepare('INSERT INTO pos_business_state (id,business_id,products,sales,categories,receipt_settings,category_catalog_version,updated_at) VALUES (?,?,?,?,?,?,1,?) ON CONFLICT (id) DO NOTHING').bind(businessId,businessId,'[]','[]','[]',JSON.stringify({ ...DEFAULT_RECEIPT_SETTINGS, businessName: 'DTC Stage · Demostración', phone: '300 555 0148', address: 'Bogotá, Colombia' }),now()).run();
     const state = await db.prepare('SELECT products,sales FROM pos_business_state WHERE business_id=? FOR UPDATE').bind(businessId).first<any>();
     const savedProducts = JSON.parse(state?.products || '[]');
@@ -318,10 +323,10 @@ async function current(request: Request) {
   const row = await env.DB.prepare("SELECT u.id, u.name, u.username, u.role, u.permissions, s.business_id FROM pos_sessions s JOIN pos_users u ON u.id=s.user_id AND u.business_id=s.business_id JOIN pos_businesses b ON b.id=s.business_id AND b.status='active' WHERE s.id=? AND s.expires_at>?").bind(id, now()).first<any>();
   return row ? { ...row, businessId: Number(row.business_id || 1), permissions: JSON.parse(row.permissions || '[]') } : null;
 }
-async function session(userId: number, businessId = 1, durationMs = 1000 * 60 * 60 * 12) {
-  const id = token(); const expiresAt = new Date(Date.now() + durationMs).toISOString();
+async function session(userId: number, businessId = 1) {
+  const id = token(); const expiresAt = new Date(Date.now() + 1000 * 60 * 60 * 12).toISOString();
   await env.DB.prepare('INSERT INTO pos_sessions (id, user_id, business_id, expires_at, created_at) VALUES (?, ?, ?, ?, ?)').bind(id, userId, businessId, expiresAt, now()).run();
-  return `${SESSION}=${id}; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age=${Math.floor(durationMs / 1000)}`;
+  return `${SESSION}=${id}; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age=43200`;
 }
 
 function canUseCash(user: any) { return user?.role === 'owner' || user?.permissions?.includes('Caja y movimientos'); }
@@ -616,13 +621,7 @@ export async function POST(request: Request) {
     }
     await seedDemoData();
     const safeUser = { id: user.id, name: user.name, username: user.username, role: user.role, permissions: JSON.parse(user.permissions || '[]') };
-    return json({ user: safeUser, cashShift: await activeCashShift(safeUser) }, 200, { 'Set-Cookie': await session(Number(user.id), 1, 30 * 60 * 1000) });
-  }
-  // El entorno de demostración permite explorar las pantallas reales, pero
-  // nunca guarda movimientos, usuarios ni configuración como un POS real.
-  if (DEMO_MODE && data.action !== 'logout') {
-    const demoActor = await current(request);
-    if (demoActor?.username === 'demostracion') return json({ error: 'Esta es una demostración de solo lectura. Crea tu propio sistema para guardar información.' }, 403);
+    return json({ user: safeUser, cashShift: await activeCashShift(safeUser) }, 200, { 'Set-Cookie': await session(Number(user.id)) });
   }
   if (['create-technician-settlement','pay-technician-settlements'].includes(data.action)) {
     const actor=await current(request);
