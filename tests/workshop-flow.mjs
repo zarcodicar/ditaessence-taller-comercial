@@ -26,6 +26,38 @@ source=source.replace("import { env } from '@/db/railway';","const env={DB:globa
 const {GET,POST}=await import(moduleURL(source));
 await GET(new Request('http://localhost/api/auth'));
 await pg.exec("INSERT INTO pos_users(name,username,password_hash,role,permissions,created_at) VALUES ('Test owner','test','unused','owner','[]','2026-09-08'); INSERT INTO pos_sessions(id,user_id,expires_at,created_at) VALUES ('test-session',1,'2099-01-01','2026-09-08');");
+if (process.argv.includes('--tenant-check')) {
+  await pg.exec(`
+    INSERT INTO pos_businesses (id,code,name,created_at,updated_at) VALUES (2,'test-second','Test second','2026-09-08','2026-09-08');
+    INSERT INTO pos_users (id,business_id,name,username,password_hash,role,permissions,created_at) VALUES
+      (2,2,'Test owner B','test','unused','owner','[]','2026-09-08'),
+      (3,1,'Test worker A','test-worker','unused','worker','[]','2026-09-08');
+    INSERT INTO pos_sessions (id,user_id,business_id,expires_at,created_at) VALUES
+      ('test-second-session',2,2,'2099-01-01','2026-09-08'),
+      ('test-worker-session',3,1,'2099-01-01','2026-09-08');
+    INSERT INTO pos_business_state (id,business_id,products,sales,categories,receipt_settings,category_catalog_version,updated_at) VALUES
+      (1,1,'[]','[{"number":"A-1"}]','[]','{}',1,'2026-09-08'),
+      (2,2,'[]','[{"number":"B-1"}]','[]','{}',1,'2026-09-08')
+    ON CONFLICT (id) DO UPDATE SET sales=EXCLUDED.sales;
+  `);
+  const headers = id => ({cookie:`cellhouse_session=${id}`,'Content-Type':'application/json'});
+  const read = async id => {
+    const response = await GET(new Request('http://localhost/api/auth',{headers:headers(id)}));
+    assert.equal(response.status,200);
+    return (await response.json()).businessState.sales.map(sale => sale.number);
+  };
+  assert.deepEqual(await read('test-session'),['A-1']);
+  assert.deepEqual(await read('test-second-session'),['B-1']);
+  const saved = await POST(new Request('http://localhost/api/auth',{
+    method:'POST',headers:headers('test-worker-session'),
+    body:JSON.stringify({action:'save-business-state',products:[],categories:[]})
+  }));
+  assert.equal(saved.status,200);
+  assert.deepEqual(await read('test-session'),['A-1']);
+  assert.deepEqual(await read('test-second-session'),['B-1']);
+  await pg.close();
+  console.log('DTC: aislamiento de lectura y conservación del historial comprobados.');
+} else {
 async function post(body,ok=true){const r=await POST(new Request('http://localhost/api/auth',{method:'POST',headers:{cookie:'cellhouse_session=test-session','Content-Type':'application/json'},body:JSON.stringify(body)}));const d=await r.json();if(ok)assert.equal(r.ok,true,JSON.stringify(d));else assert.equal(r.ok,false);return d;}
 async function get(resource){const r=await GET(new Request('http://localhost/api/auth?resource='+resource,{headers:{cookie:'cellhouse_session=test-session'}}));assert.equal(r.ok,true);return r.json();}
 await post({action:'open-cash',openingAmount:0});
@@ -76,3 +108,4 @@ assert.equal(Number(ledgerData.items[0].commission_percent),50);
 const backup=await get('backup');assert.equal(backup.data.technicianSettlements.length,1);assert.equal(backup.data.technicianSettlementItems.length,1);assert.equal(backup.data.servicePhotos.length,1);
 console.log('PASS: reception, technician completion, customer delivery, and atomic technician liquidation/payment.');
 await pg.close();
+}

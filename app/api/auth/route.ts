@@ -994,7 +994,10 @@ export async function POST(request: Request) {
       if (savedProducts.some((item: any) => !incomingIds.has(String(item?.id)))) return json({ error: 'Los trabajadores no pueden borrar productos del inventario.' }, 403);
     }
     const updatedAt = now();
-    await env.DB.prepare("INSERT INTO pos_business_state (id, business_id, products, sales, categories, receipt_settings, category_catalog_version, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?) ON CONFLICT (id) DO UPDATE SET products=EXCLUDED.products, sales=EXCLUDED.sales, categories=EXCLUDED.categories, receipt_settings=EXCLUDED.receipt_settings, category_catalog_version=1, updated_at=EXCLUDED.updated_at").bind(actor.businessId, actor.businessId, JSON.stringify(products), JSON.stringify(sales), JSON.stringify(categories), JSON.stringify(savedReceiptSettings), updatedAt).run();
+    // Workers record sales through sync-sales. Preserve the database's current
+    // history during a general save, even if a sale was committed concurrently.
+    const canReplaceSales = actor.role === 'owner';
+    await env.DB.prepare("INSERT INTO pos_business_state (id, business_id, products, sales, categories, receipt_settings, category_catalog_version, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?) ON CONFLICT (id) DO UPDATE SET products=EXCLUDED.products, sales=CASE WHEN ? THEN EXCLUDED.sales ELSE pos_business_state.sales END, categories=EXCLUDED.categories, receipt_settings=EXCLUDED.receipt_settings, category_catalog_version=1, updated_at=EXCLUDED.updated_at").bind(actor.businessId, actor.businessId, JSON.stringify(products), JSON.stringify(canReplaceSales ? sales : []), JSON.stringify(categories), JSON.stringify(savedReceiptSettings), updatedAt, canReplaceSales).run();
     return json({ ok: true, updatedAt });
   }
   if (data.action === 'restore-backup') {
