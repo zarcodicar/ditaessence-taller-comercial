@@ -4,6 +4,7 @@ import { useRef, useState } from 'react';
 import Papa from 'papaparse';
 import readExcel from 'read-excel-file';
 import JsBarcode from 'jsbarcode';
+import { Switch } from '@/components/ui/switch';
 import { Button } from '@/components/ui/button';
 import { importColumns, prepareInventoryImport, type ImportRow } from './inventory-import';
 
@@ -108,7 +109,10 @@ export function InventoryLabel({ product, onClose }: { product: { name: string; 
     <label>Ancho (mm)<input type="number" min="25" max="150" value={width} onChange={event=>setWidth(Number(event.target.value))}/></label>
     <label>Alto (mm)<input type="number" min="15" max="100" value={height} onChange={event=>setHeight(Number(event.target.value))}/></label>
     <label>Cantidad de etiquetas<input type="number" min="1" max="100" step="1" value={quantity} onChange={event=>setQuantity(Number(event.target.value))} /></label></div>
-    <label><input type="checkbox" checked={showName} onChange={event=>setShowName(event.target.checked)}/> Incluir nombre</label><label><input type="checkbox" checked={showPrice} onChange={event=>setShowPrice(event.target.checked)}/> Incluir precio</label>
+    <div className="inventory-label-options">
+      <label><span>Incluir nombre</span><Switch checked={showName} onCheckedChange={setShowName} /></label>
+      <label><span>Incluir precio</span><Switch checked={showPrice} onCheckedChange={setShowPrice} /></label>
+    </div>
     {error && <p role="alert">{error}</p>}
     <Button disabled={!barcode || !validSize || quantity<1 || quantity>100 || !Number.isInteger(quantity)} onClick={print}>Imprimir etiquetas</Button>
   </section></div>;

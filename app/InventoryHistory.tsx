@@ -10,7 +10,7 @@ const kinds = ['Existencia inicial','Recepción','Venta','Devolución','Anulaci�
 const statuses: Record<string,string> = {available:'Disponible',sold:'Vendida',returned:'Devuelta fuera de stock',adjusted_out:'Retirada por ajuste'};
 const emptyFilters = { query:'', status:'', kind:'', actor:'', from:'', to:'' };
 
-export function InventoryHistory({ productId, showUnits = false, onClose }: { productId: string; showUnits?: boolean; onClose: () => void }) {
+export function InventoryHistory({ productId, productName, showUnits = false, onClose }: { productId: string; productName?: string; showUnits?: boolean; onClose: () => void }) {
   const [units,setUnits] = useState<Unit[]>([]);
   const [rows,setRows] = useState<Movement[]>([]);
   const [filters,setFilters] = useState(emptyFilters);
@@ -33,9 +33,9 @@ export function InventoryHistory({ productId, showUnits = false, onClose }: { pr
   }, [productId,showUnits,filters,page]);
   const change = (key: keyof typeof emptyFilters, value:string) => { setPage(0); setFilters(current=>({...current,[key]:value})); };
   return <div className="inventory-modal-backdrop"><section className="inventory-modal inventory-reception inventory-history-dialog" role="dialog" aria-modal="true" aria-labelledby="inventory-history-title">
-    <div className="inventory-modal-heading"><div><h3 id="inventory-history-title">{showUnits ? 'Unidades identificadas' : 'Historial de inventario'}</h3></div><Button type="button" variant="outline" onClick={onClose}>Cerrar</Button></div>
+    <div className="inventory-modal-heading"><div><h3 id="inventory-history-title">{showUnits ? 'Unidades identificadas' : 'Historial de inventario'}</h3>{productName && <p>Producto: {productName}</p>}</div><Button type="button" variant="outline" onClick={onClose}>Cerrar</Button></div>
     <div className="inventory-history-filters">
-      <label>{showUnits?'IMEI o número de serie':'Producto'}<input value={filters.query} onChange={event=>change('query',event.target.value)} /></label>
+      {(!productId || showUnits) && <label>{showUnits?'IMEI o número de serie':'Producto'}<input value={filters.query} onChange={event=>change('query',event.target.value)} /></label>}
       {showUnits ? <label>Estado<select value={filters.status} onChange={event=>change('status',event.target.value)}><option value="">Todos</option>{Object.entries(statuses).map(([value,text])=><option key={value} value={value}>{text}</option>)}</select></label> : <>
         <label>Tipo de movimiento<select value={filters.kind} onChange={event=>change('kind',event.target.value)}><option value="">Todos</option>{kinds.map(kind=><option key={kind}>{kind}</option>)}</select></label>
         <label>Responsable<input value={filters.actor} onChange={event=>change('actor',event.target.value)}/></label>
@@ -46,7 +46,10 @@ export function InventoryHistory({ productId, showUnits = false, onClose }: { pr
     </div>
     {loading && <p role="status">Cargando…</p>}
     {error && <p role="alert">{error}</p>}
-    {!loading && !error && !(showUnits ? units.length : rows.length) && <p>No hay registros para esta selección.</p>}
+    {!loading && !error && !(showUnits ? units.length : rows.length) && <div className="inventory-dialog-empty" role="status">
+      <strong>{showUnits ? "No se encontraron unidades" : "No se encontraron movimientos"}</strong>
+      <p>{Object.values(filters).some(Boolean) ? "Ajusta los filtros o límpialos para ampliar la búsqueda." : showUnits ? "Las unidades aparecerán aquí cuando se registren en inventario." : "Las entradas, ventas y ajustes aparecerán aquí cuando se registren."}</p>
+    </div>}
     {!loading && !error && units.map(unit => <article className="inventory-reception-line" key={unit.id}>
       <strong>{unit.identifier}{unit.secondary_identifier ? ' / ' + unit.secondary_identifier : ''}</strong>
       <span>{statuses[unit.status] || unit.status}{unit.sale_number ? ' · ' + unit.sale_number : ''}</span>

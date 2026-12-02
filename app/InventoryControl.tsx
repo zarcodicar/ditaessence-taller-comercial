@@ -4,6 +4,7 @@ import { ChangeEvent, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   Barcode,
+  ChevronDown,
   Download,
   ImagePlus,
   LockKeyhole,
@@ -17,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 
 const money = new Intl.NumberFormat('es-CO', {
   style: 'currency',
@@ -454,7 +456,7 @@ export function InventoryControl({
               </Button>
             )}
             {canDeleteCategories && categoryFilter !== 'Todas' && (
-              <Button variant="outline" onClick={() => void archiveCategory()}>
+              <Button variant="destructive" onClick={() => void archiveCategory()}>
                 <Archive />
                 Archivar categoría
               </Button>
@@ -484,11 +486,16 @@ export function InventoryControl({
               </Button>
             </>
           )}
-          {(canEditCategories || canImport || canExport || canSeeHistory) && <details className="inventory-tool-menu"><summary>Más herramientas</summary><div>
-          {canEditCategories && <Button variant="outline" onClick={() => setSuppliersOpen(true)}>Proveedores</Button>}
-          {canImport && <Button variant="outline" onClick={() => setImportOpen(true)}>Importar CSV o Excel</Button>}
-          {canSeeHistory && <Button variant="outline" onClick={() => setHistory('')}>Movimientos</Button>}
-          </div></details>}
+          {(canEditCategories || canImport || canSeeHistory) && (
+            <DropdownMenu modal={false}>
+              <DropdownMenuTrigger render={<Button variant="outline" />}>Más herramientas <ChevronDown /></DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="inventory-action-popup">
+                {canEditCategories && <DropdownMenuItem onClick={() => setSuppliersOpen(true)}>Proveedores</DropdownMenuItem>}
+                {canImport && <DropdownMenuItem onClick={() => setImportOpen(true)}>Importar CSV o Excel</DropdownMenuItem>}
+                {canSeeHistory && <DropdownMenuItem onClick={() => setHistory('')}>Movimientos</DropdownMenuItem>}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
           {canReceive && <Button variant="outline" onClick={() => setReceiving(true)}><Barcode />Entrada rápida</Button>}
         </div>
       </div>
@@ -548,7 +555,6 @@ export function InventoryControl({
                       )}
                       <div>
                         <b>{p.name}</b>
-                        <span>{p.barcode || p.sku || 'Sin código'}</span>
                       </div>
                     </div>
                   </td>
@@ -585,21 +591,17 @@ export function InventoryControl({
                   {(canManage || canSeeHistory) && (
                     <td data-label="Acciones">
                       <div className="row-actions">
-                        <details><summary>Acciones</summary><div className="inventory-row-menu-items">
-                        {(p.barcode || (p.sku && p.sku !== "SIN-CÓDIGO")) && <Button variant="outline" size="sm" onClick={() => setLabelProduct(p)}>Etiqueta</Button>}
-                        {canSeeHistory && <Button variant="outline" size="sm" onClick={() => setHistory(String(p.id))}>Movimientos</Button>}
-                        {canSeeHistory && p.serialized && <Button variant="outline" size="sm" onClick={() => setUnitList(String(p.id))}>Unidades</Button>}
-                        {canManage && <Button
-                          aria-label={`Editar ${p.name}`}
-                          size="icon-sm"
-                          variant="outline"
-                          onClick={() => openEdit(p)}
-                        >
-                          <Pencil />
-                        </Button>}
-                        {canAdjust && !p.archivedAt && <Button variant="outline" size="sm" onClick={() => askMovement(p, "adjust-inventory")}>Ajustar</Button>}
-                        {canDelete && <Button variant="outline" size="sm" onClick={() => askMovement(p, "archive-inventory")}>{p.archivedAt ? "Reactivar" : "Archivar"}</Button>}
-                        </div></details>
+                        <DropdownMenu modal={false}>
+                          <DropdownMenuTrigger render={<Button variant="outline" size="sm" />}>Acciones <ChevronDown /></DropdownMenuTrigger>
+                          <DropdownMenuContent align="end" className="inventory-action-popup">
+                            {(p.barcode || (p.sku && p.sku !== "SIN-CÓDIGO")) && <DropdownMenuItem onClick={() => setLabelProduct(p)}>Etiqueta</DropdownMenuItem>}
+                            {canSeeHistory && <DropdownMenuItem onClick={() => setHistory(String(p.id))}>Movimientos</DropdownMenuItem>}
+                            {canSeeHistory && p.serialized && <DropdownMenuItem onClick={() => setUnitList(String(p.id))}>Unidades</DropdownMenuItem>}
+                            {canManage && <DropdownMenuItem aria-label={`Editar ${p.name}`} onClick={() => openEdit(p)}><Pencil />Editar</DropdownMenuItem>}
+                            {canAdjust && !p.archivedAt && <DropdownMenuItem onClick={() => askMovement(p, "adjust-inventory")}>Ajustar</DropdownMenuItem>}
+                            {canDelete && <DropdownMenuItem variant={p.archivedAt ? "default" : "destructive"} onClick={() => askMovement(p, "archive-inventory")}>{p.archivedAt ? "Reactivar" : "Archivar"}</DropdownMenuItem>}
+                          </DropdownMenuContent>
+                        </DropdownMenu>
                       </div>
                     </td>
                   )}
@@ -620,7 +622,7 @@ export function InventoryControl({
       {importOpen && <InventoryImport products={products} onSaved={onReceived} onClose={() => setImportOpen(false)} />}
       {labelProduct && <InventoryLabel product={labelProduct} onClose={() => setLabelProduct(null)} />}
       {unitList !== null && <InventoryHistory productId={unitList} showUnits onClose={() => setUnitList(null)} />}
-      {history !== null && <InventoryHistory productId={history} onClose={() => setHistory(null)} />}
+      {history !== null && <InventoryHistory productId={history} productName={products.find(product => String(product.id) === history)?.name} onClose={() => setHistory(null)} />}
       {movement && <div className="inventory-modal-backdrop"><form className="inventory-modal inventory-reception" role="dialog" aria-modal="true" aria-label="Movimiento de inventario" onSubmit={registerMovement}>
         <h3>{movement.action === "adjust-inventory" ? "Ajustar existencias" : movement.reactivate ? "Reactivar producto" : "Archivar producto"} · {movement.name}</h3>
         {movement.action === "adjust-inventory" && <fieldset>
@@ -632,12 +634,12 @@ export function InventoryControl({
         </fieldset>}
         {movement.action === "archive-inventory" && <p>{movement.reactivate ? "El producto volverá a estar disponible según sus permisos de uso. Su historial se conserva." : movement.stock > 0 ? "Este producto aún tiene existencias. Registra los movimientos correspondientes antes de archivarlo." : "El producto dejará de aparecer en el catálogo activo. Su historial se conserva y puedes reactivarlo cuando quieras."}</p>}
         {movementError && <p role="alert">{movementError}</p>}
-        <div className="inventory-reception-actions"><Button type="button" variant="outline" onClick={() => { if (!movementBusy.current) setMovement(null); }}>Cancelar</Button><Button type="submit" disabled={movement.action === "archive-inventory" && !movement.reactivate && movement.stock > 0}>Confirmar</Button></div>
+        <div className="inventory-reception-actions"><Button type="button" variant="outline" onClick={() => { if (!movementBusy.current) setMovement(null); }}>Cancelar</Button><Button type="submit" variant={movement.action === "archive-inventory" && !movement.reactivate ? "destructive" : "default"} disabled={movement.action === "archive-inventory" && !movement.reactivate && movement.stock > 0}>Confirmar</Button></div>
       </form></div>}
       {canReceive && receiving && <InventoryReception products={products} onSaved={onReceived} onClose={() => setReceiving(false)} />}
       {canManage && editing && (
         <div className="inventory-modal-backdrop">
-            <div className="inventory-modal" role="dialog" aria-modal="true" aria-labelledby="inventory-editor-title" onKeyDown={event => {
+            <div className="inventory-modal inventory-product-modal" role="dialog" aria-modal="true" aria-labelledby="inventory-editor-title" onKeyDown={event => {
               if (event.key === 'Escape') {
                 event.preventDefault();
                 close();
@@ -669,93 +671,95 @@ export function InventoryControl({
                 <X />
               </button>
             </div>
-            {formError && <div className="inventory-form-error" role="alert"><TriangleAlert /><span>{formError}</span></div>}
-            <div className="inventory-form">
-              <label className="inventory-field-wide">Nombre del producto *<input ref={productNameRef} value={form.name} onChange={event => setForm({ ...form, name: event.target.value })} placeholder="Ej. Cargador rápido 25 W" /></label>
-              <label className="inventory-field-wide" htmlFor="inventory-barcode">Código de barras</label>
-              <div className="inventory-field-wide inventory-code-field">
-                <input id="inventory-barcode" value={form.barcode} onChange={event => { setForm({ ...form, barcode: event.target.value }); setFormError(""); }} placeholder="Escribe o escanea el código" />
-                <Button variant="outline" type="button" disabled={Boolean(form.barcode.trim() && form.barcode !== "SIN-CÓDIGO")} onClick={() => setForm(current => ({ ...current, barcode: "DTC" + crypto.randomUUID().replace(/-/g, "").slice(0, 12).toUpperCase() }))}>Generar código interno</Button>
-                <small>Para generar otro código, borra primero el actual.</small>
-              </div>
-              <label>
-                Categoría <small>(opcional)</small>
-                <select
-                  value={form.category}
-                  onChange={(event) =>
-                    setForm({ ...form, category: event.target.value })
-                  }
-                >
-                  <option value={UNCATEGORIZED}>Sin categoría</option>
-                  {categories.map((category: string) => (
-                    <option key={category} value={category}>
-                      {category}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>Uso del producto<select value={form.usage} onChange={event => setForm({ ...form, usage: event.target.value })}><option value="both">Venta y reparaciones</option><option value="sale">Solo venta</option><option value="repair">Solo reparaciones</option></select><small>{form.usage === "sale" ? "Disponible en Punto de venta." : form.usage === "repair" ? "Disponible como repuesto en órdenes de servicio." : "Disponible en Punto de venta y en órdenes de servicio."}</small></label>
-              <label>Tipo de control de inventario<select disabled={editing !== "new" && Number(form.stock) !== 0} value={form.serialized} onChange={event => setForm({ ...form, serialized: event.target.value })}>
-                <option value="">Por cantidad</option><option value="imei">Por IMEI</option><option value="serial">Por número de serie</option>
-              </select><small>{form.serialized === "imei" ? "Identifica cada equipo por IMEI y permite un segundo IMEI en Dual SIM." : form.serialized === "serial" ? "Identifica cada unidad con su número de serie." : "Controla las existencias contando unidades, sin identificadores individuales."}</small></label>
-              {[
-                ['cost', 'Costo de compra *', '0'],
-                ['price', 'Precio de venta *', '0'],
-                ['stock', editing === 'new' ? 'Existencia inicial *' : 'Existencia actual', '0'],
-                ['min', 'Stock mínimo', '0'],
-              ]
-                .filter(([key]) => canSeeCosts || key !== 'cost')
-                .map(([key, label, placeholder]) => (
-                  <label key={key}>
-                    {label}
-                    <input
-                      type={key === "cost" || key === "price" ? "text" : "number"}
-                      inputMode="numeric"
-                      min="0"
-                      readOnly={(key === "stock" && editing !== "new") || (!canEditPrices && (key === "price" || key === "cost"))}
-                      value={(key === "cost" || key === "price") && (form as any)[key] !== "" ? money.format(Number((form as any)[key])) : (form as any)[key]}
-                      onChange={(e) => {
-                        setForm({ ...form, [key]: key === "cost" || key === "price" ? e.target.value.replace(/\D/g, "").slice(0, 10) : e.target.value });
-                        if (key === 'barcode') setFormError('');
-                      }}
-                      placeholder={placeholder}
-                    />
-                  </label>
-                ))}
-            </div>
-            {editing === 'new' && form.serialized && Number(form.stock) > 0 && <fieldset className="inventory-initial-units">
-              <legend>Unidades iniciales</legend>
-              <p>{form.serialized === 'imei' ? 'Escanea o escribe un IMEI por unidad. Para Dual SIM, separa ambos con /. La cantidad debe coincidir.' : 'Escanea o escribe un número de serie por unidad.'}</p>
-              {Array.from({length:Math.min(Number(form.stock),100)}, (_, index) => <label key={index}>Unidad {index + 1}<input value={initialUnits[index] || ''} onChange={event => setInitialUnits(previous => { const next = [...previous]; next[index] = event.target.value; return next; })} onKeyDown={event => { if(event.key === 'Enter') { event.preventDefault(); (event.currentTarget.parentElement?.nextElementSibling?.querySelector('input') as HTMLInputElement | null)?.focus(); } }} /></label>)}
-            </fieldset>}
-            <p className="inventory-cost-help">
-{canSeeCosts && form.price !== "" && <>Ganancia bruta unitaria {money.format(Number(form.price) - Number(form.cost))} · Margen bruto {Number(form.price) > 0 ? (((Number(form.price) - Number(form.cost)) / Number(form.price)) * 100).toFixed(1) + "%" : "—"} · Rentabilidad sobre costo {Number(form.cost) > 0 ? (((Number(form.price) - Number(form.cost)) / Number(form.cost)) * 100).toFixed(1) + "%" : "—"}{Number(form.price) < Number(form.cost) && <strong> · Precio inferior al costo</strong>}</>}
-            </p>
-            <div className="image-upload">
-              <div>
-                <b>Foto del producto</b>
-                <span>Opcional. JPG, PNG o WEBP.</span>
-              </div>
-              <label className="upload-button">
-                <ImagePlus />
-                {form.image ? 'Cambiar imagen' : 'Subir imagen'}
-                <input
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp"
-                  onChange={upload}
-                />
-              </label>
-              {form.image && (
-                <div className="image-preview">
-                  <img src={form.image} alt="Vista previa" />
-                  <button
-                    type="button"
-                    onClick={() => setForm({ ...form, image: '' })}
-                  >
-                    Quitar imagen
-                  </button>
+            <div className="inventory-product-modal-content">
+              {formError && <div className="inventory-form-error" role="alert"><TriangleAlert /><span>{formError}</span></div>}
+              <div className="inventory-form">
+                <label className="inventory-field-wide">Nombre del producto *<input ref={productNameRef} value={form.name} onChange={event => setForm({ ...form, name: event.target.value })} placeholder="Ej. Cargador rápido 25 W" /></label>
+                <label className="inventory-field-wide" htmlFor="inventory-barcode">Código de barras</label>
+                <div className="inventory-field-wide inventory-code-field">
+                  <input id="inventory-barcode" value={form.barcode} onChange={event => { setForm({ ...form, barcode: event.target.value }); setFormError(""); }} placeholder="Escribe o escanea el código" />
+                  <Button variant="outline" type="button" disabled={Boolean(form.barcode.trim() && form.barcode !== "SIN-CÓDIGO")} onClick={() => setForm(current => ({ ...current, barcode: "DTC" + crypto.randomUUID().replace(/-/g, "").slice(0, 12).toUpperCase() }))}>Generar código interno</Button>
+                  <small>Para generar otro código, borra primero el actual.</small>
                 </div>
-              )}
+                <label>
+                  Categoría <small>(opcional)</small>
+                  <select
+                    value={form.category}
+                    onChange={(event) =>
+                      setForm({ ...form, category: event.target.value })
+                    }
+                  >
+                    <option value={UNCATEGORIZED}>Sin categoría</option>
+                    {categories.map((category: string) => (
+                      <option key={category} value={category}>
+                        {category}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>Uso del producto<select value={form.usage} onChange={event => setForm({ ...form, usage: event.target.value })}><option value="both">Venta y reparaciones</option><option value="sale">Solo venta</option><option value="repair">Solo reparaciones</option></select><small>{form.usage === "sale" ? "Disponible en Punto de venta." : form.usage === "repair" ? "Disponible como repuesto en órdenes de servicio." : "Disponible en Punto de venta y en órdenes de servicio."}</small></label>
+                <label>Tipo de control de inventario<select disabled={editing !== "new" && Number(form.stock) !== 0} value={form.serialized} onChange={event => setForm({ ...form, serialized: event.target.value })}>
+                  <option value="">Por cantidad</option><option value="imei">Por IMEI</option><option value="serial">Por número de serie</option>
+                </select><small>{form.serialized === "imei" ? "Identifica cada equipo por IMEI y permite un segundo IMEI en Dual SIM." : form.serialized === "serial" ? "Identifica cada unidad con su número de serie." : "Controla las existencias contando unidades, sin identificadores individuales."}</small></label>
+                {[
+                  ['cost', 'Costo de compra *', '0'],
+                  ['price', 'Precio de venta *', '0'],
+                  ['stock', editing === 'new' ? 'Existencia inicial *' : 'Existencia actual', '0'],
+                  ['min', 'Stock mínimo', '0'],
+                ]
+                  .filter(([key]) => canSeeCosts || key !== 'cost')
+                  .map(([key, label, placeholder]) => (
+                    <label key={key}>
+                      {label}
+                      <input
+                        type={key === "cost" || key === "price" ? "text" : "number"}
+                        inputMode="numeric"
+                        min="0"
+                        readOnly={(key === "stock" && editing !== "new") || (!canEditPrices && (key === "price" || key === "cost"))}
+                        value={(key === "cost" || key === "price") && (form as any)[key] !== "" ? money.format(Number((form as any)[key])) : (form as any)[key]}
+                        onChange={(e) => {
+                          setForm({ ...form, [key]: key === "cost" || key === "price" ? e.target.value.replace(/\D/g, "").slice(0, 10) : e.target.value });
+                          if (key === 'barcode') setFormError('');
+                        }}
+                        placeholder={placeholder}
+                      />
+                    </label>
+                  ))}
+              </div>
+              {editing === 'new' && form.serialized && Number(form.stock) > 0 && <fieldset className="inventory-initial-units">
+                <legend>Unidades iniciales</legend>
+                <p>{form.serialized === 'imei' ? 'Escanea o escribe un IMEI por unidad. Para Dual SIM, separa ambos con /. La cantidad debe coincidir.' : 'Escanea o escribe un número de serie por unidad.'}</p>
+                {Array.from({length:Math.min(Number(form.stock),100)}, (_, index) => <label key={index}>Unidad {index + 1}<input value={initialUnits[index] || ''} onChange={event => setInitialUnits(previous => { const next = [...previous]; next[index] = event.target.value; return next; })} onKeyDown={event => { if(event.key === 'Enter') { event.preventDefault(); (event.currentTarget.parentElement?.nextElementSibling?.querySelector('input') as HTMLInputElement | null)?.focus(); } }} /></label>)}
+              </fieldset>}
+              <p className="inventory-cost-help">
+  {canSeeCosts && form.price !== "" && <>Ganancia bruta unitaria {money.format(Number(form.price) - Number(form.cost))} · Margen bruto {Number(form.price) > 0 ? (((Number(form.price) - Number(form.cost)) / Number(form.price)) * 100).toFixed(1) + "%" : "—"} · Rentabilidad sobre costo {Number(form.cost) > 0 ? (((Number(form.price) - Number(form.cost)) / Number(form.cost)) * 100).toFixed(1) + "%" : "—"}{Number(form.price) < Number(form.cost) && <strong> · Precio inferior al costo</strong>}</>}
+              </p>
+              <div className="image-upload">
+                <div>
+                  <b>Foto del producto</b>
+                  <span>Opcional. JPG, PNG o WEBP.</span>
+                </div>
+                <label className="upload-button">
+                  <ImagePlus />
+                  {form.image ? 'Cambiar imagen' : 'Subir imagen'}
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    onChange={upload}
+                  />
+                </label>
+                {form.image && (
+                  <div className="image-preview">
+                    <img src={form.image} alt="Vista previa" />
+                    <button
+                      type="button"
+                      onClick={() => setForm({ ...form, image: '' })}
+                    >
+                      Quitar imagen
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
             <div className="inventory-modal-actions">
               <Button variant="outline" onClick={close}>
@@ -809,7 +813,7 @@ export function InventoryControl({
               {categories.filter((item: string)=>item.toLocaleLowerCase("es").includes(categoryQuery.trim().toLocaleLowerCase("es"))).map((item: string)=><div key={item}>
                 <span>{item}</span>
                 <Button type="button" variant="outline" size="sm" onClick={()=>{setCreatingCategory(false);setEditingCategory(item);setNewCategory(item);}}>Editar</Button>
-                <Button type="button" variant="outline" size="sm" onClick={()=>void archiveCategory(item)}>Archivar</Button>
+                <Button type="button" variant="destructive" size="sm" onClick={()=>void archiveCategory(item)}>Archivar</Button>
               </div>)}
             </div>
             <label>
