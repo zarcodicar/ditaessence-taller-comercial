@@ -90,17 +90,26 @@ async function api(body: any) {
   return data;
 }
 
+import { ServiceInventoryParts } from './ServiceInventoryParts';
+
 export function ServiceOrders({
   receiptSettings,
   onNotice,
   onCashShift,
   isOwner,
+  inventoryProducts = [],
+  canManageStockParts = false,
+  onInventoryChanged,
 }: {
   receiptSettings: ReceiptSettings;
   onNotice: (text: string) => void;
   onCashShift: (shift: any) => void;
   isOwner: boolean;
+  inventoryProducts?: any[];
+  canManageStockParts?: boolean;
+  onInventoryChanged?: (state: unknown) => void;
 }) {
+  const [stockPartsOpen, setStockPartsOpen] = useState(false);
   const [orders, setOrders] = useState<any[]>(() =>
       typeof window === 'undefined' ? [] : local(ORDERS_CACHE, []),
     ),
@@ -704,14 +713,19 @@ export function ServiceOrders({
           busy={busy}
         />
       )}
+      {selected && canManageStockParts && stockPartsOpen && <ServiceInventoryParts order={selected} products={inventoryProducts} onClose={() => setStockPartsOpen(false)} onSaved={(state, movements, partsCost) => {
+        onInventoryChanged?.(state);
+        setSelected((current: any) => current ? { ...current, parts_cost: partsCost, stock_movements: movements } : current);
+      }} />}
       {selected && (
         <ServiceDetail
           order={selected}
           receiptSettings={receiptSettings}
-          close={() => setSelected(null)}
+          close={() => { setSelected(null); setStockPartsOpen(false); }}
           requestStatus={setStatusModal}
           openPayment={() => setPaymentModal(true)}
           openProcess={() => setProcessModal(true)}
+          openStockParts={canManageStockParts ? () => setStockPartsOpen(true) : undefined}
           busy={busy}
           isOwner={isOwner}
         />
@@ -1744,7 +1758,9 @@ function ProcessModal({ order, technicians, supplierValues, close, save, busy }:
     [partItems, setPartItems] = useState<any[]>(() => {
       const saved = Array.isArray(order.parts) ? order.parts : [];
       if (saved.length) return saved.map((item: any) => ({ amount: String(Number(item.amount || 0)), paymentMethod: item.payment_method || 'Efectivo', supplier: item.supplier || '', note: item.note || '' }));
-      return Number(order.parts_cost || 0) > 0 ? [{ amount: String(Number(order.parts_cost)), paymentMethod: 'Efectivo', supplier: '', note: 'Costo registrado anteriormente' }] : [];
+      const stockCost = (order.stock_movements || []).reduce((total: number, item: any) => total + (item.source_id ? -1 : 1) * Number(item.quantity) * Number(item.unit_cost), 0);
+      const legacyCost = Math.max(0, Number(order.parts_cost || 0) - Math.round(stockCost));
+      return legacyCost > 0 ? [{ amount: String(legacyCost), paymentMethod: 'Efectivo', supplier: '', note: 'Costo registrado anteriormente' }] : [];
     });
   const partsCost = partItems.reduce((total, item) => total + (Number(item.amount) || 0), 0);
   const updatePart = (index: number, patch: any) => setPartItems((items) => items.map((item, itemIndex) => itemIndex === index ? { ...item, ...patch } : item));
@@ -1889,6 +1905,7 @@ function ServiceDetail({
   requestStatus,
   openPayment,
   openProcess,
+  openStockParts,
   busy,
   isOwner,
   showActions = true,
@@ -2058,6 +2075,7 @@ function ServiceDetail({
             ))}
           </section>
         )}
+        {openStockParts && <div className="print-hide"><Button variant="outline" onClick={openStockParts}>Repuestos de inventario</Button></div>}
         {showActions && <div className="service-controls print-hide">
           <label>
             Seguimiento

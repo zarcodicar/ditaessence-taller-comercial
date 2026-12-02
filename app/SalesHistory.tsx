@@ -17,6 +17,7 @@ type SaleItem = {
   discount?: number;
   barcode?: string;
   sku?: string;
+  units?: { identifier: string; secondaryIdentifier?: string }[];
 };
 
 export type HistorySale = {
@@ -47,7 +48,7 @@ type Props = {
   products?: { id: number | string; sku?: string; barcode?: string }[];
   canVoid?: boolean;
   canExport?: boolean;
-  onVoid?: (sale: HistorySale, reason: string) => Promise<boolean | void>;
+  onVoid?: (sale: HistorySale, reason: string, returnedPhysically?: boolean) => Promise<boolean | void>;
   receiptSettings?: ReceiptSettings;
 };
 
@@ -121,6 +122,7 @@ export function SalesHistory({ sales, products, canVoid = false, canExport = tru
   const [rangeKey, setRangeKey] = useState(0);
   const [selection, setSelection] = useState<{ number: string; mode: "detail" | "receipt" } | null>(null);
   const [voidPrompt, setVoidPrompt] = useState(false);
+  const [physicalReturn, setPhysicalReturn] = useState(false);
   const [reason, setReason] = useState("");
   const [error, setError] = useState("");
   const [voiding, setVoiding] = useState(false);
@@ -196,7 +198,7 @@ export function SalesHistory({ sales, products, canVoid = false, canExport = tru
     setVoiding(true);
     setError("");
     try {
-      if (await onVoid(current, reason.trim()) === false) throw new Error("No se pudo anular la venta.");
+      if (await onVoid(current, reason.trim(), physicalReturn) === false) throw new Error("No se pudo anular la venta.");
       setVoidPrompt(false);
       setReason("");
     } catch (failure) {
@@ -262,10 +264,11 @@ export function SalesHistory({ sales, products, canVoid = false, canExport = tru
             <h3>Anular venta</h3><p>La venta quedará registrada como anulada. Se ajustarán las existencias y los saldos pendientes. Los pagos electrónicos requieren su propia gestión.</p>
             <label>Motivo de anulación<textarea autoFocus required aria-describedby="sale-void-reason-help" maxLength={500} rows={3} value={reason} onChange={event => setReason(event.target.value)} /></label>
             <small id="sale-void-reason-help">Explica qué ocurrió. Escribe al menos {MIN_VOID_REASON} letras o números.</small>
+            {current.items?.some(item => item.units?.length) && <label><input type="checkbox" checked={physicalReturn} required onChange={event => setPhysicalReturn(event.target.checked)} /> Confirmo que todas las unidades identificadas volvieron físicamente al inventario.</label>}
             {error && <p role="alert" className="history-error">{error}</p>}
             <div className="history-dialog-actions"><button className="history-button" type="button" disabled={voiding} onClick={() => setVoidPrompt(false)}>Cancelar</button><button className="history-button history-danger" type="submit" disabled={!hasDescriptiveVoidReason(reason) || voiding}>{voiding ? "Anulando…" : "Confirmar anulación"}</button></div>
           </form> : <div className="history-dialog-actions">
-            {canVoid && onVoid && !isVoided(current) && <button type="button" className="history-button history-danger" onClick={() => { setReason(""); setError(""); setVoidPrompt(true); }}><CircleOff aria-hidden="true" />Anular venta</button>}
+            {canVoid && onVoid && !isVoided(current) && <button type="button" className="history-button history-danger" onClick={() => { setReason(""); setError(""); setPhysicalReturn(false); setVoidPrompt(true); }}><CircleOff aria-hidden="true" />Anular venta</button>}
             <button type="button" className="history-button history-primary" onClick={() => showSale(current, "receipt")}><ReceiptText aria-hidden="true" />Ver comprobante</button>
           </div>}
         </>}
@@ -318,7 +321,7 @@ function SaleDetail({ sale }: { sale: HistorySale }) {
     <table className="history-table history-product-table" aria-label="Productos de la venta">
       <thead><tr><th scope="col">Producto</th><th scope="col">Cantidad</th><th scope="col">Precio original</th><th scope="col">Precio aplicado</th><th scope="col">Descuento</th><th scope="col">Importe</th></tr></thead>
       <tbody>{sale.items?.map((item, index) => <tr key={String(item.id) + "-" + index}>
-        <td data-label="Producto"><strong>{item.name}</strong>{(item.barcode || item.sku) && <small>{[...new Set([item.barcode, item.sku].filter(Boolean))].join(" · ")}</small>}</td>
+        <td data-label="Producto"><strong>{item.name}</strong>{item.units?.map(unit => <small key={unit.identifier}>{unit.identifier}{unit.secondaryIdentifier ? " / " + unit.secondaryIdentifier : ""}</small>)}{(item.barcode || item.sku) && <small>{[...new Set([item.barcode, item.sku].filter(Boolean))].join(" · ")}</small>}</td>
         <td data-label="Cantidad">{item.qty}</td><td data-label="Precio original">{item.originalPrice == null ? "—" : money.format(item.originalPrice)}</td><td data-label="Precio aplicado">{money.format(item.price)}</td>
         <td data-label="Descuento">{item.discount == null ? "—" : money.format(item.discount * item.qty)}</td><td data-label="Importe"><strong>{money.format(item.price * item.qty)}</strong></td>
       </tr>)}</tbody>
@@ -373,7 +376,7 @@ function SaleReceipt({ sale, receipt, onBack }: { sale: HistorySale; receipt: Re
       </div>
       <div className="thermal-receipt-items">
         <div className="thermal-receipt-columns"><span>Producto</span><span>Cant. × precio</span><span>Total</span></div>
-        {items.map((item, index) => <article key={String(item.id) + "-" + index}><b>{item.name}</b><div><span>{item.qty} × {money.format(item.price)}</span><strong>{money.format(item.qty * item.price)}</strong></div></article>)}
+        {items.map((item, index) => <article key={String(item.id) + "-" + index}><b>{item.name}</b>{item.units?.map(unit => <small key={unit.identifier}>{unit.identifier}{unit.secondaryIdentifier ? " / " + unit.secondaryIdentifier : ""}</small>)}<div><span>{item.qty} × {money.format(item.price)}</span><strong>{money.format(item.qty * item.price)}</strong></div></article>)}
       </div>
       {discount > 0 && <div className="pos-receipt-discount"><span>Descuento −{money.format(discount)}</span></div>}
       <div className="thermal-receipt-total"><span>Total original</span><strong>{money.format(sale.total)}</strong></div>

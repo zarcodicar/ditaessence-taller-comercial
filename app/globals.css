@@ -874,3 +874,18 @@ main.min-h-screen :is(.pos-search,.sales-search,.inventory-search,.inventory-for
   .cash-receipt-result { color: #000 !important; background: transparent !important; }
   .cash-receipt-values h3 { font-weight: 800; }
 }
+
+.inventory-pagination { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: .75rem; padding: .75rem; }
+.inventory-actions > label { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; }
+.inventory-actions > label select { background: #202733; color: #f8fafc; border: 1px solid #465163; border-radius: .5rem; padding: .4rem; }
+
+.inventory-reception fieldset, .inventory-reception-line { display: grid; gap: .65rem; min-width: 0; }
+.inventory-reception-line { border: 1px solid #3a4352; border-radius: .65rem; padding: .75rem; }
+.inventory-reception-matches, .inventory-reception-actions { display: flex; flex-wrap: wrap; gap: .45rem; }
+.inventory-reception-actions { justify-content: end; margin-top: .9rem; }
+
+@media (max-width: 850px) {
+  .inventory-view .inventory-actions, .inventory-view .inventory-table .row-actions { flex-wrap: wrap !important; min-width: 0 !important; }
+  .inventory-view .inventory-toolbar, .inventory-view .inventory-table-wrap { min-width: 0; max-width: 100%; }
+  .inventory-view .inventory-table td[data-label="Acciones"] { min-width: 0 !important; max-width: 100%; }
+}

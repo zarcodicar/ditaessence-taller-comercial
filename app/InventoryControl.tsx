@@ -24,6 +24,11 @@ const money = new Intl.NumberFormat('es-CO', {
   maximumFractionDigits: 0,
 });
 const UNCATEGORIZED = 'Sin categoría';
+import { InventoryImport, InventoryLabel } from './InventoryFiles';
+import { InventorySuppliers } from './InventorySuppliers';
+import { InventoryHistory } from './InventoryHistory';
+import { InventoryReception } from './InventoryReception';
+
 const blank = (category = UNCATEGORIZED) => ({
   name: '',
   barcode: '',
@@ -33,6 +38,8 @@ const blank = (category = UNCATEGORIZED) => ({
   min: '',
   category,
   image: '',
+  serialized: '',
+  usage: 'both',
 });
 const codeKey = (product: any) => {
   const code = String(product?.barcode || product?.sku || '').trim().toLocaleUpperCase('es');
@@ -45,21 +52,36 @@ export function InventoryControl({
   categories = [],
   addCategory,
   renameCategory,
-  removeCategory,
+
   onNotice,
   add,
   update,
-  remove,
+  onInventoryChange,
+  canAdjust = false,
+  canSeeHistory = false,
+  canImport = false,
+  canExport = false,
+  canEditPrices = false,
   canSeeCosts = true,
   canSeeFinancials = true,
   canManage = true,
+  canReceive = false,
+  onReceived,
   canDelete = true,
   canEditCategories = true,
   canDeleteCategories = true,
 }: any) {
+  const [suppliersOpen, setSuppliersOpen] = useState(false);
+  const [unitList, setUnitList] = useState<string | null>(null);
+  const [history, setHistory] = useState<string | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
+  const [labelProduct, setLabelProduct] = useState<any>(null);
+  const [movement, setMovement] = useState<any>(null);
+  const [movementError, setMovementError] = useState('');
+  const movementBusy = useRef(false);
+  const [receiving, setReceiving] = useState(false);
   const [filter, setFilter] = useState('Todos');
   const [categoryFilter, setCategoryFilter] = useState('Todas');
-  const [selected, setSelected] = useState<number[]>([]);
   const [query, setQuery] = useState('');
   const [form, setForm] = useState(blank());
   const [formError, setFormError] = useState('');
@@ -73,34 +95,36 @@ export function InventoryControl({
   const [creatingCategory, setCreatingCategory] = useState(false);
   const [editingCategory, setEditingCategory] = useState<string | null>(null);
   const [newCategory, setNewCategory] = useState('');
-  const list = products.filter((p: any) => {
+  const [page, setPage] = useState(0);
+  const [order, setOrder] = useState('name');
+  const list = useMemo(() => products.filter((p: any) => {
     const code = p.barcode || p.sku || '';
     const match =
       p.name.toLowerCase().includes(query.toLowerCase()) ||
       code.includes(query);
-    const statusMatch =
+    const statusMatch = p.archivedAt ? filter === 'Archivados' : filter !== 'Archivados' && (
       filter === 'Todos' ||
       (filter === 'Bajo stock' && p.stock > 0 && p.stock <= p.min) ||
-      (filter === 'Agotados' && p.stock === 0);
+      (filter === 'Agotados' && p.stock === 0));
     const categoryMatch =
       categoryFilter === 'Todas' || p.category === categoryFilter;
     return match && statusMatch && categoryMatch;
-  });
+  }).sort((a: any, b: any) => order === "stock" ? a.stock - b.stock || a.name.localeCompare(b.name, "es") : a.name.localeCompare(b.name, "es")), [products, query, filter, categoryFilter, order]);
+  useEffect(() => setPage(0), [query, filter, categoryFilter, order]);
+  const currentPage = Math.min(page, Math.max(0, Math.ceil(list.length / 30) - 1));
+  const visibleProducts = list.slice(currentPage * 30, (currentPage + 1) * 30);
   const value = useMemo(
     () =>
       products.reduce(
-        (sum: number, p: any) => sum + (p.cost ?? p.price) * p.stock,
+        (sum: number, p: any) => p.archivedAt ? sum : sum + (p.cost ?? 0) * p.stock,
         0,
       ),
     [products],
   );
   const low = products.filter(
-    (p: any) => p.stock > 0 && p.stock <= p.min,
+    (p: any) => !p.archivedAt && p.stock > 0 && p.stock <= p.min,
   ).length;
-  const depleted = products.filter((p: any) => p.stock === 0).length;
-  const codes = products.filter(
-    (p: any) => p.sku && p.sku !== 'SIN-CÓDIGO',
-  ).length;
+  const depleted = products.filter((p: any) => !p.archivedAt && p.stock === 0).length;
   const duplicateCodeGroups = useMemo(() => {
     const grouped = new Map<string, any[]>();
     products.forEach((product: any) => {
@@ -144,6 +168,8 @@ export function InventoryControl({
       min: String(product.min),
       category: categories.includes(product.category) ? product.category : UNCATEGORIZED,
       image: product.image || '',
+      serialized: product.serialized || '',
+      usage: product.usage || 'both',
     });
   };
   const save = () => {
@@ -172,6 +198,7 @@ export function InventoryControl({
       onNotice?.(message);
       return;
     }
+    if (form.serialized && editing === "new" && Number(form.stock) !== 0) { setFormError("Registra las unidades identificadas desde Entrada rápida. La existencia inicial debe quedar en cero."); return; }
     const product = {
       id: editing === 'new' ? Date.now() : editing.id,
       name: form.name.trim(),
@@ -182,6 +209,8 @@ export function InventoryControl({
       stock: Number(form.stock),
       min: Number(form.min) || 0,
       image: form.image,
+      serialized: form.serialized || null,
+      usage: form.usage,
       category,
     };
     editing === 'new' ? add(product) : update(product);
@@ -221,17 +250,19 @@ export function InventoryControl({
     setEditingCategory(null);
     setNewCategory('');
   };
-  const deleteCategory = () => {
+  const archiveCategory = async () => {
     if (
       !canDeleteCategories ||
       categoryFilter === 'Todas' ||
       !window.confirm(
-        `¿Borrar la categoría “${categoryFilter}”? Los productos que la usan quedarán como “Sin categoría”, pero no serán eliminados.`,
+        `¿Archivar la categoría “${categoryFilter}”? Los productos que la usan quedarán como “Sin categoría”, pero no serán eliminados.`,
       )
     )
       return;
-    removeCategory?.(categoryFilter);
-    setCategoryFilter('Todas');
+    try {
+      await onInventoryChange({action:"archive-inventory-category",category:categoryFilter});
+      setCategoryFilter("Todas");
+    } catch (failure) { onNotice?.(failure instanceof Error ? failure.message : "No se pudo archivar la categoría."); }
   };
   const upload = (event: ChangeEvent<HTMLInputElement>) => {
     if (!canManage) return;
@@ -244,12 +275,12 @@ export function InventoryControl({
     reader.readAsDataURL(file);
   };
   const exportCsv = () => {
-    if (!canManage) return;
+    if (!canExport) return;
     const head = [
       'Producto',
       'Categoría',
       'Código de barras',
-      'Costo',
+      ...(canSeeCosts ? ['Costo'] : []),
       'Precio de venta',
       'Stock',
       'Stock mínimo',
@@ -259,11 +290,11 @@ export function InventoryControl({
       p.name,
       categories.includes(p.category) ? p.category : '',
       p.barcode || p.sku,
-      p.cost || 0,
+      ...(canSeeCosts ? [p.cost || 0] : []),
       p.price,
       p.stock,
       p.min,
-      p.stock === 0
+      p.archivedAt ? 'Archivado' : p.stock === 0
         ? 'Agotado'
         : p.stock <= p.min
           ? 'Bajo stock'
@@ -271,7 +302,7 @@ export function InventoryControl({
     ]);
     const csv = [head, ...rows]
       .map((row) =>
-        row.map((item) => `"${String(item).replaceAll('"', '""')}"`).join(','),
+        row.map((value) => { const item = typeof value === 'string' && /^[\s\uFEFF]*[=+\-@\t\r\n]/u.test(value) ? "'" + value : value; return `"${String(item).replaceAll('"', '""')}"`; }).join(','),
       )
       .join('\n');
     const url = URL.createObjectURL(
@@ -283,29 +314,21 @@ export function InventoryControl({
     anchor.click();
     URL.revokeObjectURL(url);
   };
-  const deleteOne = (product: any) => {
-    if (
-      !canDelete ||
-      !window.confirm(
-        `¿Borrar “${product.name}” del inventario? Esta acción no se puede deshacer.`,
-      )
-    )
-      return;
-    remove(product.id);
-    setSelected((old) => old.filter((id) => id !== product.id));
-  };
-  const deleteSelected = () => {
-    if (
-      !canDelete ||
-      !selected.length ||
-      !window.confirm(
-        `¿Borrar ${selected.length} producto${selected.length === 1 ? '' : 's'} seleccionado${selected.length === 1 ? '' : 's'}? Esta acción no se puede deshacer.`,
-      )
-    )
-      return;
-    selected.forEach(remove);
-    setSelected([]);
-  };
+  async function registerMovement(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!movement || movementBusy.current) return;
+    movementBusy.current = true;
+    setMovementError('');
+    try {
+      await onInventoryChange(movement);
+      setMovement(null);
+    } catch (error) { setMovementError(error instanceof Error ? error.message : 'No fue posible registrar el movimiento.'); }
+    finally { movementBusy.current = false; }
+  }
+  function askMovement(product: any, action: string) {
+    setMovementError('');
+    setMovement({ productId: product.id, name: product.name, action, reactivate: Boolean(product.archivedAt), quantity: '', reason: '', requestId: crypto.randomUUID() });
+  }
   return (
     <section className="inventory-view">
       <div className="inventory-titlebar">
@@ -344,9 +367,9 @@ export function InventoryControl({
           <Stat
             icon={<Archive />}
             color="blue"
-            label="Valor total stock"
+            label="Capital en mercancía"
             value={money.format(value)}
-            note="Capital en mercancía"
+            note="Valor al costo"
           />
         )}
         <Stat
@@ -359,10 +382,11 @@ export function InventoryControl({
         <Stat
           icon={<Barcode />}
           color="cyan"
-          label="Códigos activos"
-          value={`${codes} códigos`}
-          note="Códigos asignados"
+          label="Productos activos"
+          value={String(products.filter((product: any) => !product.archivedAt).length)}
+          note="Referencias en inventario"
         />
+        <Stat icon={<Archive />} color="amber" label="Productos agotados" value={String(depleted)} note="Sin existencias" />
       </div>
       {duplicateCodeGroups.length > 0 && (
         <div className="inventory-duplicate-alert" role="alert">
@@ -418,9 +442,9 @@ export function InventoryControl({
               </Button>
             )}
             {canDeleteCategories && categoryFilter !== 'Todas' && (
-              <Button className="inventory-delete" onClick={deleteCategory}>
-                <Trash2 />
-                Borrar categoría
+              <Button variant="outline" onClick={() => void archiveCategory()}>
+                <Archive />
+                Archivar categoría
               </Button>
             )}
           </div>
@@ -428,7 +452,7 @@ export function InventoryControl({
       </div>
       <div className="inventory-toolbar">
         <div className="inventory-tabs">
-          {['Todos', 'Bajo stock', 'Agotados'].map((x) => (
+          {['Todos', 'Bajo stock', 'Agotados', 'Archivados'].map((x) => (
             <button
               key={x}
               onClick={() => setFilter(x)}
@@ -439,33 +463,19 @@ export function InventoryControl({
           ))}
         </div>
         <div className="inventory-actions">
-          {canManage && (
+          <label>Orden <select value={order} onChange={event => setOrder(event.target.value)}><option value="name">Nombre</option><option value="stock">Menor existencia</option></select></label>
+          {canExport && (
             <>
               <Button variant="outline" onClick={exportCsv}>
                 <Download />
                 Exportar
               </Button>
-              <Button variant="outline" onClick={openNew}>
-                <Barcode />
-                Entrada rápida
-              </Button>
             </>
           )}
-          {canDelete && (
-            <Button
-              className="inventory-delete"
-              disabled={!selected.length}
-              onClick={deleteSelected}
-            >
-              <Trash2 />
-              Borrar seleccionados
-            </Button>
-          )}
-          {products.length > 0 && <span
-            className={`inventory-health ${healthy ? 'healthy' : 'warning'}`}
-          >
-            {healthy ? 'Inventario sano' : 'Atención requerida'}
-          </span>}
+          {canEditCategories && <Button variant="outline" onClick={() => setSuppliersOpen(true)}>Proveedores</Button>}
+          {canImport && <Button variant="outline" onClick={() => setImportOpen(true)}>Importar CSV o Excel</Button>}
+          {canSeeHistory && <Button variant="outline" onClick={() => setHistory('')}>Movimientos</Button>}
+          {canReceive && <Button variant="outline" onClick={() => setReceiving(true)}><Barcode />Entrada rápida</Button>}
         </div>
       </div>
       {products.length > 0 && <div className={`inventory-banner ${healthy ? 'healthy' : 'warning'}`}>
@@ -484,38 +494,24 @@ export function InventoryControl({
         >
           <thead>
             <tr>
-              {canDelete && (
-                <th>
-                  <input
-                    aria-label="Seleccionar todos"
-                    type="checkbox"
-                    checked={list.length > 0 && selected.length === list.length}
-                    onChange={(e) =>
-                      setSelected(
-                        e.target.checked ? list.map((p: any) => p.id) : [],
-                      )
-                    }
-                  />
-                </th>
-              )}
               <th>Producto</th>
               <th>Categoría</th>
               <th>Código de barras</th>
               {canSeeCosts && <th>Costo</th>}
               <th>P. venta</th>
-              {canSeeCosts && <th>Margen</th>}
+              {canSeeCosts && <th>Margen bruto</th>}
               <th>Stock</th>
               <th>Min. stock</th>
               <th>Estado</th>
-              {canManage && <th>Acciones</th>}
+              {(canManage || canSeeHistory) && <th>Acciones</th>}
             </tr>
           </thead>
           <tbody>
-            {list.map((p: any) => {
-              const margin = p.cost
-                ? Math.round(((p.price - p.cost) / p.cost) * 100)
+            {visibleProducts.map((p: any) => {
+              const margin = p.price > 0 && p.cost != null
+                ? Math.round(((p.price - p.cost) / p.price) * 100)
                 : null;
-              const state =
+              const state = p.archivedAt ? "Archivado" :
                 p.stock === 0
                   ? 'Agotado'
                   : p.stock <= p.min
@@ -523,22 +519,6 @@ export function InventoryControl({
                     : 'Disponible';
               return (
                 <tr key={p.id}>
-                  {canDelete && (
-                    <td className="mobile-select">
-                      <input
-                        aria-label={`Seleccionar ${p.name}`}
-                        type="checkbox"
-                        checked={selected.includes(p.id)}
-                        onChange={() =>
-                          setSelected((old) =>
-                            old.includes(p.id)
-                              ? old.filter((id) => id !== p.id)
-                              : [...old, p.id],
-                          )
-                        }
-                      />
-                    </td>
-                  )}
                   <td data-label="Producto">
                     <div className="product-cell">
                       {p.image ? (
@@ -573,7 +553,7 @@ export function InventoryControl({
                     {money.format(p.price)}
                   </td>
                   {canSeeCosts && (
-                    <td data-label="Margen" className="margin">
+                    <td data-label="Margen bruto" className="margin">
                       {margin === null ? '—' : `${margin}%`}
                     </td>
                   )}
@@ -588,27 +568,22 @@ export function InventoryControl({
                       {state}
                     </span>
                   </td>
-                  {canManage && (
+                  {(canManage || canSeeHistory) && (
                     <td data-label="Acciones">
                       <div className="row-actions">
-                        <Button
+                        {(p.barcode || (p.sku && p.sku !== "SIN-CÓDIGO")) && <Button variant="outline" size="sm" onClick={() => setLabelProduct(p)}>Etiqueta</Button>}
+                        {canSeeHistory && <Button variant="outline" size="sm" onClick={() => setHistory(String(p.id))}>Movimientos</Button>}
+                        {canSeeHistory && p.serialized && <Button variant="outline" size="sm" onClick={() => setUnitList(String(p.id))}>Unidades</Button>}
+                        {canManage && <Button
                           aria-label={`Editar ${p.name}`}
                           size="icon-sm"
                           variant="outline"
                           onClick={() => openEdit(p)}
                         >
                           <Pencil />
-                        </Button>
-                        {canDelete && (
-                          <Button
-                            className="inventory-delete"
-                            size="sm"
-                            onClick={() => deleteOne(p)}
-                          >
-                            <Trash2 />
-                            Borrar
-                          </Button>
-                        )}
+                        </Button>}
+                        {canAdjust && !p.archivedAt && <Button variant="outline" size="sm" onClick={() => askMovement(p, "adjust-inventory")}>Ajustar</Button>}
+                        {canDelete && <Button variant="outline" size="sm" onClick={() => askMovement(p, "archive-inventory")}>{p.archivedAt ? "Reactivar" : "Archivar"}</Button>}
                       </div>
                     </td>
                   )}
@@ -617,6 +592,7 @@ export function InventoryControl({
             })}
           </tbody>
         </table>
+        {list.length > 30 && <nav className="inventory-pagination" aria-label="Paginación de inventario"><Button variant="outline" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>Anterior</Button><span>Página {currentPage + 1} de {Math.ceil(list.length / 30)}</span><Button variant="outline" disabled={(currentPage + 1) * 30 >= list.length} onClick={() => setPage(currentPage + 1)}>Siguiente</Button></nav>}
         {list.length === 0 && (
           <div className="inventory-empty workflow-state">
             <p>{products.length ? "No encontramos productos con esos criterios." : "Aún no tienes productos en el inventario."}</p>
@@ -624,6 +600,21 @@ export function InventoryControl({
           </div>
         )}
       </div>
+      {suppliersOpen && <InventorySuppliers onClose={() => setSuppliersOpen(false)} />}
+      {importOpen && <InventoryImport products={products} onSaved={onReceived} onClose={() => setImportOpen(false)} />}
+      {labelProduct && <InventoryLabel product={labelProduct} onClose={() => setLabelProduct(null)} />}
+      {unitList !== null && <InventoryHistory productId={unitList} showUnits onClose={() => setUnitList(null)} />}
+      {history !== null && <InventoryHistory productId={history} onClose={() => setHistory(null)} />}
+      {movement && <div className="inventory-modal-backdrop"><form className="inventory-modal inventory-reception" role="dialog" aria-modal="true" aria-label="Movimiento de inventario" onSubmit={registerMovement}>
+        <h3>{movement.action === "adjust-inventory" ? "Ajustar existencias" : movement.reactivate ? "Reactivar producto" : "Archivar producto"} · {movement.name}</h3>
+        {movement.action === "adjust-inventory" && <fieldset>
+          <label>Cantidad a sumar o restar<input type="number" step="1" required value={movement.quantity} onChange={event => setMovement({ ...movement, quantity: event.target.value, requestId: crypto.randomUUID() })} /></label>
+          <label>Motivo<input required maxLength={500} value={movement.reason} onChange={event => setMovement({ ...movement, reason: event.target.value, requestId: crypto.randomUUID() })} /></label>
+        </fieldset>}
+        {movementError && <p role="alert">{movementError}</p>}
+        <div className="inventory-reception-actions"><Button type="button" variant="outline" onClick={() => { if (!movementBusy.current) setMovement(null); }}>Cancelar</Button><Button type="submit">Confirmar</Button></div>
+      </form></div>}
+      {canReceive && receiving && <InventoryReception products={products} onSaved={onReceived} onClose={() => setReceiving(false)} />}
       {canManage && editing && (
         <div className="inventory-modal-backdrop">
             <div className="inventory-modal" role="dialog" aria-modal="true" aria-labelledby="inventory-editor-title" onKeyDown={event => {
@@ -676,12 +667,17 @@ export function InventoryControl({
                   ))}
                 </select>
               </label>
+              <Button variant="outline" type="button" onClick={() => setForm(current => ({ ...current, barcode: "DTC" + crypto.randomUUID().replace(/-/g, "").slice(0, 12).toUpperCase() }))}>Generar código interno</Button>
+              <label>Uso del producto<select value={form.usage} onChange={event => setForm({ ...form, usage: event.target.value })}><option value="both">Venta y reparaciones</option><option value="sale">Solo venta</option><option value="repair">Solo reparaciones</option></select></label>
+              <label>Control individual<select disabled={editing !== "new" && Number(form.stock) !== 0} value={form.serialized} onChange={event => setForm({ ...form, serialized: event.target.value })}>
+                <option value="">Por cantidad</option><option value="imei">Por IMEI</option><option value="serial">Por número de serie</option>
+              </select></label>
               {[
                 ['name', 'Producto *', 'Ej. Cargador rápido 25W'],
                 ['barcode', 'Código de barras', 'Escanea con el lector láser'],
                 ['cost', 'Costo de compra *', '0'],
                 ['price', 'Precio de venta *', '0'],
-                ['stock', 'Existencia inicial *', '0'],
+                ['stock', editing === 'new' ? 'Existencia inicial *' : 'Existencia actual', '0'],
                 ['min', 'Stock mínimo', '0'],
               ]
                 .filter(([key]) => canSeeCosts || key !== 'cost')
@@ -696,6 +692,7 @@ export function InventoryControl({
                           : 'text'
                       }
                       min="0"
+                      readOnly={(key === "stock" && editing !== "new") || (!canEditPrices && (key === "price" || key === "cost"))}
                       value={(form as any)[key]}
                       onChange={(e) => {
                         setForm({ ...form, [key]: e.target.value });
@@ -707,8 +704,7 @@ export function InventoryControl({
                 ))}
             </div>
             <p className="inventory-cost-help">
-              Costo de compra y precio de venta ayudan a conocer el margen
-              disponible antes de hacer descuentos.
+{canSeeCosts && form.price !== "" && <>Ganancia bruta unitaria {money.format(Number(form.price) - Number(form.cost))} · Margen bruto {Number(form.price) > 0 ? (((Number(form.price) - Number(form.cost)) / Number(form.price)) * 100).toFixed(1) + "%" : "—"} · Rentabilidad sobre costo {Number(form.cost) > 0 ? (((Number(form.price) - Number(form.cost)) / Number(form.cost)) * 100).toFixed(1) + "%" : "—"}{Number(form.price) < Number(form.cost) && <strong> · Precio inferior al costo</strong>}</>}
             </p>
             <div className="image-upload">
               <div>

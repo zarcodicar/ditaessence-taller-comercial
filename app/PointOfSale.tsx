@@ -38,6 +38,7 @@ export function PointOfSale({ cashOpen, canSeeCosts, products, cart, cartPrices 
   const [lastReceipt, setLastReceipt] = useState<any>(null);
   const [receiptOpen, setReceiptOpen] = useState(false);
   const inFlight = useRef(false);
+  const [serialInputs, setSerialInputs] = useState<Record<number, string>>({});
   const [cashTendered, setCashTendered] = useState('');
   const [busy, setBusy] = useState(false);
   const [editingPriceFor, setEditingPriceFor] = useState<number | null>(null);
@@ -79,6 +80,7 @@ export function PointOfSale({ cashOpen, canSeeCosts, products, cart, cartPrices 
   const lines = products.filter((p: any) => cart[p.id]);
   const splitTotal = Object.values(splitPayments).reduce((sum, value) => sum + (Number(String(value).replace(/\D/g, '')) || 0), 0);
   const splitRemaining = total - splitTotal;
+  const missingUnit = lines.some((product: any) => product.serialized && (serialInputs[product.id] || "").split(/\r?\n/).filter(value => value.trim()).length !== cart[product.id]);
   const linePrice = (product: any) => Number(cartPrices[product.id] ?? product.price);
   const originalTotal = lines.reduce((sum: number, product: any) => sum + product.price * cart[product.id], 0);
   const cashRequired = receipt.cashCalculator && paymentMode === 'single' && payment === 'Efectivo' && total > 0;
@@ -117,6 +119,7 @@ export function PointOfSale({ cashOpen, canSeeCosts, products, cart, cartPrices 
   };
   const complete = async () => {
     if (!cashOpen || !lines.length || inFlight.current || receiptOpen) return;
+    if (missingUnit) { onNotice?.("Identifica cada unidad antes de cobrar."); return; }
     if (cashMissing > 0) {
       document.getElementById('pos-cash-tendered')?.focus();
       return;
@@ -136,6 +139,7 @@ export function PointOfSale({ cashOpen, canSeeCosts, products, cart, cartPrices 
       name: p.name,
       sku: p.sku,
       barcode: p.barcode,
+      unitIdentifiers: p.serialized ? (serialInputs[p.id] || "").split(/\r?\n/).map(value => value.trim()).filter(Boolean) : [],
       qty: cart[p.id],
       price: linePrice(p),
       originalPrice: p.price,
@@ -152,6 +156,7 @@ export function PointOfSale({ cashOpen, canSeeCosts, products, cart, cartPrices 
       setPaymentMode("single");
       setPayment("Efectivo");
       setCashTendered("");
+      setSerialInputs({});
       setEditingPriceFor(null);
       const savedSale = typeof saved === "object" ? saved : null;
       setLastReceipt({
@@ -249,6 +254,7 @@ export function PointOfSale({ cashOpen, canSeeCosts, products, cart, cartPrices 
                   <section>
                     <b>{p.name}</b>
                     <small>{linePrice(p) === 0 ? "Obsequio" : linePrice(p) < p.price ? `${money.format(linePrice(p))} · antes ${money.format(p.price)}` : money.format(p.price)}</small>
+                    {p.serialized && <label>Identificadores de las unidades<textarea rows={2} value={serialInputs[p.id] || ""} onChange={event => setSerialInputs(current => ({ ...current, [p.id]: event.target.value }))} placeholder="Escanea o escribe uno por línea" /></label>}
                     <div className="pos-quantity">
                       <button aria-label={`Restar ${p.name}`} onClick={() => setQty(p.id, cart[p.id] - 1)}>
                         <Minus />
@@ -346,7 +352,7 @@ export function PointOfSale({ cashOpen, canSeeCosts, products, cart, cartPrices 
         </div>
         <div className="pos-checkout-footer">
           <div className="pos-total"><span>Total</span><strong>{money.format(total)}</strong></div>
-          <Button className="pos-charge" disabled={busy || !cashOpen || !lines.length || invalidSplit || cashMissing > 0} onClick={() => void complete()}>
+          <Button className="pos-charge" disabled={busy || !cashOpen || !lines.length || invalidSplit || missingUnit || cashMissing > 0} onClick={() => void complete()}>
             <ShoppingCart />
             {busy ? "Registrando…" : cashOpen ? `Cobrar ${money.format(total)}` : "Abre caja para cobrar"}
           </Button>
@@ -411,7 +417,7 @@ export function PointOfSale({ cashOpen, canSeeCosts, products, cart, cartPrices 
               </div>
               {lastReceipt.lines.map((line: any) => (
                 <article key={line.id}>
-                  <b>{line.name}</b>
+                  <b>{line.name}</b>{line.units?.map((unit: any) => <small key={unit.identifier}>{unit.identifier}{unit.secondaryIdentifier ? " / " + unit.secondaryIdentifier : ""}</small>)}
                   <div>
                     <span>
                       {line.qty} × {line.isGift ? "Obsequio" : money.format(line.price)}
