@@ -134,6 +134,8 @@ export function PointOfSale({ cashOpen, canSeeCosts, products, cart, cartPrices 
     const soldItems = lines.map((p: any) => ({
       id: p.id,
       name: p.name,
+      sku: p.sku,
+      barcode: p.barcode,
       qty: cart[p.id],
       price: linePrice(p),
       originalPrice: p.price,
@@ -143,7 +145,8 @@ export function PointOfSale({ cashOpen, canSeeCosts, products, cart, cartPrices 
     }));
     try {
       const paymentName = paymentMode === 'split' ? 'Pago dividido' : payment;
-      const saved = await checkout(paymentName, soldItems, paymentBreakdown);
+      const cashExchange = cashRequired ? { cashTendered: Number(cashTendered), change: cashDifference } : undefined;
+      const saved = await checkout(paymentName, soldItems, paymentBreakdown, cashExchange);
       if (saved === false) return;
       setSplitPayments(EMPTY_SPLIT);
       setPaymentMode("single");

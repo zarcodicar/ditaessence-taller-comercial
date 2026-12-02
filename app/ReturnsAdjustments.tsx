@@ -35,7 +35,7 @@ export function ReturnsAdjustments({ receiptSettings, onNotice, onCashShift, onB
   useEffect(() => { void load().catch((error: any) => onNotice(error.message)); }, []);
   const normalized = query.trim().toLowerCase();
   const repairs = (data.serviceOrders || []).filter((order: any) => `${order.order_number} ${order.customer_name} ${order.customer_phone} ${order.device_brand} ${order.device_model}`.toLowerCase().includes(normalized));
-  const sales = (data.sales || []).filter((item: any) => `${item.number} ${(item.items || []).map((line: any) => line.name).join(' ')}`.toLowerCase().includes(normalized));
+  const sales = (data.sales || []).filter((item: any) => item.status !== 'voided' && `${item.number} ${(item.items || []).map((line: any) => line.name).join(' ')}`.toLowerCase().includes(normalized));
   const selectedItems = useMemo(() => sale ? (sale.items || []).map((item: any) => ({ ...item, qty: Math.max(0, Math.min(Number(item.qty || 0), Number(quantities[String(item.id)] || 0))) })).filter((item: any) => item.qty > 0) : [], [sale, quantities]);
   const selectRepair = (order: any) => { setRepair(order); setSale(null); setFormError(''); setReason(''); setAmount(String(Math.max(0, Number(order.paid_total) - Number(order.returned_total)))); setMethod('Efectivo'); setMarkNoRepair(order.status !== 'Entregado'); };
   const selectSale = (item: any) => { setSale(item); setRepair(null); setFormError(''); setReason(''); setMethod('Efectivo'); setRestock(true); setQuantities({}); setAmount(''); };

@@ -346,6 +346,22 @@ function canUseReturns(user: any) {
     || user?.permissions?.includes(returnsPermission)
     || user?.permissions?.includes('Órdenes de servicio');
 }
+function canReadSales(user: any) {
+  return !!user && (user.role === 'owner' || user.permissions?.includes('Ventas') || user.permissions?.includes('Reportes'));
+}
+
+const salePaymentMethods = ['Efectivo', 'Tarjeta', 'Transferencia'];
+const saleAmount = (value: unknown) => {
+  const amount = Math.round(Number(value));
+  return Number.isSafeInteger(amount) && amount >= 0 ? amount : 0;
+};
+type SaleReturnRow = { amount: number; payment_method: string; items: string };
+async function getPriorSaleReturns(db: Pick<typeof env.DB, 'prepare'>, businessId: number, sale: any) {
+  const rows = await db.prepare("SELECT amount,payment_method,items FROM pos_returns WHERE business_id=? AND source_type='sale' AND (source_id=? OR source_id=?) ORDER BY id")
+    .bind(businessId,String(sale.number),String(sale.clientId || sale.number)).all<SaleReturnRow>();
+  return rows.results || [];
+}
+
 function canSeeCashTotals(user: any) { return user?.role === 'owner' || user?.permissions?.includes('Ver indicadores financieros'); }
 async function canViewShift(user: any) {
   if (canSeeCashTotals(user)) return true;
@@ -478,7 +494,7 @@ export async function GET(request: Request) {
     const safeParse = (value: string, fallback: any) => { try { return JSON.parse(value || ''); } catch { return fallback; } };
     return json({
       serviceOrders: orders.results || [],
-      sales: safeParse(state?.sales, []),
+      sales: safeParse(state?.sales, []).filter((sale: any) => sale.status !== 'voided'),
       returns: (returns.results || []).map((item: any) => ({ ...item, items: safeParse(item.items, []) })),
     });
   }
@@ -537,7 +553,7 @@ export async function GET(request: Request) {
   const workers = user?.role === 'owner' ? await env.DB.prepare("SELECT id, name, username, role, permissions FROM pos_users WHERE business_id=? AND role='worker' ORDER BY name").bind(user.businessId).all<any>() : null;
   const notifications = user?.role === 'owner' ? await env.DB.prepare('SELECT * FROM pos_notifications WHERE business_id=? ORDER BY id DESC LIMIT 200').bind(user.businessId).all<any>() : null;
   const state = user ? await env.DB.prepare('SELECT products, sales, categories, receipt_settings, category_catalog_version, updated_at FROM pos_business_state WHERE business_id=?').bind(user.businessId).first<any>() : null;
-  return json({ initialized: Number(count?.count || 0) > 0, setupProtected: Boolean(SETUP_TOKEN), accessStatus, user, workers: workers?.results.map(worker => ({ ...worker, permissions: JSON.parse(worker.permissions || '[]') })) || [], notifications: notifications?.results || [], cashShift: await activeCashShift(user), businessState: state ? { products: JSON.parse(state.products || '[]'), sales: JSON.parse(state.sales || '[]'), categories: Number(state.category_catalog_version || 0) >= 1 ? JSON.parse(state.categories || '[]') : [], receiptSettings: receiptSettings(JSON.parse(state.receipt_settings || '{}')), updatedAt: state.updated_at } : null }, 200, clearMismatchedSession ? { 'Set-Cookie': `${SESSION}=; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age=0` } : {});
+  return json({ initialized: Number(count?.count || 0) > 0, setupProtected: Boolean(SETUP_TOKEN), accessStatus, user, workers: workers?.results.map(worker => ({ ...worker, permissions: JSON.parse(worker.permissions || '[]') })) || [], notifications: notifications?.results || [], cashShift: await activeCashShift(user), businessState: state ? { products: JSON.parse(state.products || '[]'), sales: canReadSales(user) ? JSON.parse(state.sales || '[]') : [], categories: Number(state.category_catalog_version || 0) >= 1 ? JSON.parse(state.categories || '[]') : [], receiptSettings: receiptSettings(JSON.parse(state.receipt_settings || '{}')), updatedAt: state.updated_at } : null }, 200, clearMismatchedSession ? { 'Set-Cookie': `${SESSION}=; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age=0` } : {});
 }
 export async function POST(request: Request) {
   try {
@@ -677,99 +693,217 @@ export async function POST(request: Request) {
       const shift = await activeCashShift(actor); return shift ? json({ shift, alreadyOpen: true }) : json({ error: 'No fue posible abrir la caja.' }, 409);
     }
   }
-  if (data.action === 'record-cash-sale') {
-    const actor = await current(request); if (!actor || (actor.role !== 'owner' && !actor.permissions?.includes('Punto de venta'))) return json({ error: 'No tienes permiso para registrar ventas.' }, 403);
-    const amount = Math.round(Number(data.amount)); if (!Number.isFinite(amount) || amount < 0) return json({ error: 'Monto de venta no válido.' }, 400);
-    if (amount === 0) return json({ shift: await activeCashShift(actor) });
-    const shift = await env.DB.prepare("SELECT id FROM pos_cash_shifts WHERE business_id=? AND status='open' ORDER BY id DESC LIMIT 1").bind(actor.businessId).first<any>(); if (!shift) return json({ error: 'La caja está cerrada.' }, 409);
-    await env.DB.prepare("UPDATE pos_cash_shifts SET cash_sales=cash_sales+? WHERE id=? AND status='open'").bind(amount, shift.id).run();
-    return json({ shift: await activeCashShift(actor) });
-  }
   if (data.action === 'sync-sales') {
     const actor = await current(request);
     if (!actor || (actor.role !== 'owner' && !actor.permissions?.includes('Punto de venta'))) return json({ error: 'No tienes permiso para registrar ventas.' }, 403);
     const incoming = Array.isArray(data.sales) ? data.sales.slice(0, 200) : [];
     if (!incoming.length) return json({ error: 'No hay ventas pendientes para sincronizar.' }, 400);
-    const result = await env.DB.transaction(async db => {
-      await db.prepare('INSERT INTO pos_business_state (id, business_id, products, sales, categories, receipt_settings, category_catalog_version, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?) ON CONFLICT (id) DO NOTHING').bind(actor.businessId, actor.businessId, '[]', '[]', '[]', JSON.stringify(DEFAULT_RECEIPT_SETTINGS), now()).run();
-      await db.prepare('SELECT id FROM pos_business_state WHERE business_id=? FOR UPDATE').bind(actor.businessId).first();
-      const state = await db.prepare('SELECT products, sales, categories, receipt_settings FROM pos_business_state WHERE business_id=?').bind(actor.businessId).first<any>();
-      let products = JSON.parse(state?.products || '[]');
-      const savedSales = JSON.parse(state?.sales || '[]');
-      const categories = JSON.parse(state?.categories || '[]');
-      let nextNumber = savedSales.reduce((highest: number, sale: any) => Math.max(highest, Number(String(sale?.number || '').replace(/\D/g, '')) || 0), 0) + 1;
-      const synced: { clientId: string; number: string }[] = [];
-      let applied = 0;
+    class SaleValidationError extends Error {
+      constructor(message: string, readonly status = 400) { super(message); }
+    }
+    try {
+      const result = await env.DB.transaction(async db => {
+        await db.prepare('INSERT INTO pos_business_state (id, business_id, products, sales, categories, receipt_settings, category_catalog_version, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?) ON CONFLICT (id) DO NOTHING').bind(actor.businessId, actor.businessId, '[]', '[]', '[]', JSON.stringify(DEFAULT_RECEIPT_SETTINGS), now()).run();
+        await db.prepare('SELECT id FROM pos_business_state WHERE business_id=? FOR UPDATE').bind(actor.businessId).first();
+        const state = await db.prepare('SELECT products, sales, categories, receipt_settings FROM pos_business_state WHERE business_id=?').bind(actor.businessId).first<any>();
+        let products = JSON.parse(state?.products || '[]');
+        const savedSales = JSON.parse(state?.sales || '[]');
+        const categories = JSON.parse(state?.categories || '[]');
+        const historicalMax = await db.prepare("SELECT MAX(CAST(SUBSTRING(sale_number FROM '^V-([0-9]{1,12})$') AS BIGINT)) AS value FROM pos_synced_sales WHERE business_id=?").bind(actor.businessId).first<{value: string | null}>();
+        let nextNumber = savedSales.reduce((highest: number, sale: any) => Math.max(highest, Number(String(sale?.number || '').replace(/\D/g, '')) || 0), Number(historicalMax?.value || 0)) + 1;
+        const syncedSales: any[] = [];
+        const synced: { clientId: string; number: string }[] = [];
+        let applied = 0;
 
-      for (const entry of incoming) {
-        const clientId = String(entry?.clientId || entry?.sale?.clientId || '').trim();
-        const shiftId = Number(entry?.shiftId);
-        const source = entry?.sale || {};
-        if (!clientId || clientId.length > 120 || !Number.isInteger(shiftId) || shiftId < 1) return { error: 'Una venta pendiente no contiene una identificación válida.', status: 400 };
-        const previous = await db.prepare('SELECT sale_number FROM pos_synced_sales WHERE business_id=? AND client_id=?').bind(actor.businessId, clientId).first<{ sale_number: string }>();
-        if (previous) { synced.push({ clientId, number: previous.sale_number }); continue; }
-        const shift = await db.prepare('SELECT id, status FROM pos_cash_shifts WHERE id=? AND business_id=? FOR UPDATE').bind(shiftId, actor.businessId).first<any>();
-        if (!shift) return { error: 'No encontramos el turno de caja asociado con una venta pendiente.', status: 409 };
-        const items = (Array.isArray(source.items) ? source.items : []).map((item: any) => {
-          const originalPrice = Math.max(0, Math.round(Number(item.originalPrice ?? item.price) || 0));
-          const price = Math.max(0, Math.min(originalPrice, Math.round(Number(item.price) || 0)));
-          return { id: item.id, name: String(item.name || ''), qty: Math.max(0, Math.floor(Number(item.qty) || 0)), price, originalPrice, discount: Math.max(0, originalPrice - price), isGift: price === 0, cost: Math.max(0, Math.round(Number(item.cost) || 0)) };
-        }).filter((item: any) => item.qty > 0 && item.name);
-        const total = items.reduce((sum: number, item: any) => sum + item.qty * item.price, 0);
-        const paymentMethods = ['Efectivo', 'Tarjeta', 'Transferencia'];
-        const requestedBreakdown = source.paymentBreakdown && typeof source.paymentBreakdown === 'object' ? source.paymentBreakdown : { [String(source.payment || 'Efectivo')]: total };
-        // A gift sale has a valid zero total and therefore does not require a payment method.
-        const paymentBreakdown = total === 0 ? {} : Object.fromEntries(paymentMethods.map(method => [method, Math.max(0, Math.round(Number(requestedBreakdown[method]) || 0))]).filter(([, amount]) => amount > 0));
-        const paymentTotal = Object.values(paymentBreakdown).reduce((sum: number, amount: any) => sum + Number(amount), 0);
-        if (paymentTotal !== total || (total > 0 && !Object.keys(paymentBreakdown).length)) return { error: 'Los medios de pago deben sumar exactamente el total de la venta.', status: 400 };
-        const payment = total === 0 ? 'Obsequio' : Object.keys(paymentBreakdown).length > 1 ? 'Pago dividido' : Object.keys(paymentBreakdown)[0];
-        const createdAt = Number.isFinite(new Date(source.createdAt).getTime()) ? new Date(source.createdAt).toISOString() : now();
-        if (!items.length || !Number.isFinite(total) || total < 0) return { error: 'Una venta pendiente contiene información incompleta.', status: 400 };
-        const requestedNumber = String(source.number || '');
-        const numberInUse = savedSales.some((sale: any) => sale.number === requestedNumber);
-        const saleNumber = requestedNumber && !numberInUse ? requestedNumber : `V-${String(nextNumber++).padStart(5, '0')}`;
-        nextNumber = Math.max(nextNumber, (Number(saleNumber.replace(/\D/g, '')) || 0) + 1);
-        const sale = { clientId, number: saleNumber, createdAt, date: String(source.date || createdAt.slice(0, 10)), payment, paymentBreakdown, total, items, syncedAt: now() };
-        const quantities = new Map(items.map((item: any) => [String(item.id), item.qty]));
-        products = products.map((product: any) => quantities.has(String(product.id)) ? { ...product, stock: Math.max(0, Number(product.stock || 0) - Number(quantities.get(String(product.id)) || 0)) } : product);
-        savedSales.unshift(sale);
-        const units = items.reduce((sum: number, item: any) => sum + item.qty, 0);
-        const cashAmount = Number(paymentBreakdown.Efectivo || 0), cardAmount = Number(paymentBreakdown.Tarjeta || 0), transferAmount = Number(paymentBreakdown.Transferencia || 0);
-        await db.prepare("UPDATE pos_cash_shifts SET cash_sales=cash_sales+?, card_sales=card_sales+?, transfer_sales=transfer_sales+?, sales_count=sales_count+1, units_sold=units_sold+?, expected_amount=CASE WHEN status='closed' THEN COALESCE(expected_amount, 0)+? ELSE expected_amount END, difference=CASE WHEN status='closed' THEN COALESCE(difference, 0)-? ELSE difference END WHERE id=?").bind(cashAmount, cardAmount, transferAmount, units, cashAmount, cashAmount, shiftId).run();
-        await db.prepare('INSERT INTO pos_synced_sales (business_id, client_id, sale_number, payload, synced_at) VALUES (?, ?, ?, ?, ?) RETURNING client_id').bind(actor.businessId, clientId, saleNumber, JSON.stringify(sale), now()).run();
-        const adjustedItems = items.filter((item: any) => item.price < item.originalPrice);
-        if (adjustedItems.length) {
-          const gifts = adjustedItems.filter((item: any) => item.isGift);
-          const discountAmount = adjustedItems.reduce((sum: number, item: any) => sum + item.discount * item.qty, 0);
-          const summary = gifts.length
-            ? `${actor.name} registró ${gifts.length === 1 ? 'un obsequio' : `${gifts.length} obsequios`} en la venta ${saleNumber}.`
-            : `${actor.name} aplicó un descuento en la venta ${saleNumber}.`;
-          await db.prepare('INSERT INTO pos_notifications (business_id,type, severity, message, actor_name, entity_type, entity_id, details, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-            .bind(actor.businessId,'Descuento u obsequio', 'critical', summary, actor.name, 'venta', saleNumber, JSON.stringify({
-              venta: saleNumber,
-              descuento_total: cop(discountAmount),
-              obsequios: gifts.length,
-              productos: adjustedItems.map((item: any) => `${item.name} ×${item.qty}: ${cop(item.originalPrice)} → ${item.isGift ? 'Obsequio' : cop(item.price)} (ajuste ${cop(item.discount * item.qty)})`).join(' · ')
-            }), now()).run();
+        for (const entry of incoming) {
+          const clientId = String(entry?.clientId || entry?.sale?.clientId || '').trim();
+          const shiftId = Number(entry?.shiftId);
+          const source = entry?.sale || {};
+          if (!clientId || clientId.length > 120 || !Number.isInteger(shiftId) || shiftId < 1) throw new SaleValidationError('Una venta pendiente no contiene una identificación válida.', 400);
+          const previous = await db.prepare('SELECT sale_number,payload FROM pos_synced_sales WHERE business_id=? AND client_id=?').bind(actor.businessId, clientId).first<{ sale_number: string; payload: string }>();
+          if (previous) {
+            const stored = JSON.parse(previous.payload);
+            if (canReadSales(actor) || Number(stored.actorUserId) === Number(actor.id)) {
+              syncedSales.push(savedSales.find((item: any) => item.clientId === clientId) || stored);
+            }
+            synced.push({ clientId, number: previous.sale_number });
+            continue;
+          }
+          const shift = await db.prepare('SELECT id, status FROM pos_cash_shifts WHERE id=? AND business_id=? FOR UPDATE').bind(shiftId, actor.businessId).first<any>();
+          if (!shift) throw new SaleValidationError('No encontramos el turno de caja asociado con una venta pendiente.', 409);
+          const productById = new Map<string, any>(products.map((product: any) => [String(product.id), product]));
+          const items = (Array.isArray(source.items) ? source.items : []).map((item: any) => {
+            const originalPrice = Math.max(0, Math.round(Number(item.originalPrice ?? item.price) || 0));
+            const price = Math.max(0, Math.min(originalPrice, Math.round(Number(item.price) || 0)));
+            const product = productById.get(String(item.id));
+            const barcode = String(item.barcode || product?.barcode || '').trim().slice(0, 120);
+            const sku = String(item.sku || product?.sku || '').trim().slice(0, 120);
+            return { id: item.id, name: String(item.name || ''), barcode, sku, qty: Math.max(0, Math.floor(Number(item.qty) || 0)), price, originalPrice, discount: Math.max(0, originalPrice - price), isGift: price === 0, cost: Math.max(0, Math.round(Number(item.cost) || 0)) };
+          }).filter((item: any) => item.qty > 0 && item.name);
+          if (items.some((item: any) => item.id == null) || new Set(items.map((item: any) => String(item.id))).size !== items.length) {
+            throw new SaleValidationError('Los productos de la venta deben tener identificaciones únicas.');
+          }
+          for (const item of items) {
+            const product = productById.get(String(item.id));
+            const available = saleAmount(product?.stock);
+            if (entry.offline !== true && (!product || item.qty > available)) throw new SaleValidationError('Las existencias cambiaron. Revisa el inventario antes de cobrar.', 409);
+            item.stockDeducted = Math.min(available, item.qty);
+          }
+          const total = items.reduce((sum: number, item: any) => sum + item.qty * item.price, 0);
+          const paymentMethods = ['Efectivo', 'Tarjeta', 'Transferencia'];
+          const requestedBreakdown = source.paymentBreakdown && typeof source.paymentBreakdown === 'object' ? source.paymentBreakdown : { [String(source.payment || 'Efectivo')]: total };
+          // A gift sale has a valid zero total and therefore does not require a payment method.
+          const paymentBreakdown = total === 0 ? {} : Object.fromEntries(paymentMethods.map(method => [method, saleAmount(requestedBreakdown[method])] as const).filter(([, amount]) => amount > 0));
+          const paymentTotal = Object.values(paymentBreakdown).reduce((sum: number, amount: any) => sum + Number(amount), 0);
+          if (paymentTotal !== total || (total > 0 && !Object.keys(paymentBreakdown).length)) throw new SaleValidationError('Los medios de pago deben sumar exactamente el total de la venta.', 400);
+          const payment = total === 0 ? 'Obsequio' : Object.keys(paymentBreakdown).length > 1 ? 'Pago dividido' : Object.keys(paymentBreakdown)[0];
+          const createdAt = Number.isFinite(new Date(source.createdAt).getTime()) ? new Date(source.createdAt).toISOString() : now();
+          if (!items.length || !Number.isFinite(total) || total < 0) throw new SaleValidationError('Una venta pendiente contiene información incompleta.', 400);
+          const saleNumber = 'V-' + String(nextNumber++).padStart(5, '0');
+          const cashDue = Number(paymentBreakdown.Efectivo || 0);
+          const tendered = Number(source.cashTendered);
+          const recordedCash = cashDue > 0 && Number.isSafeInteger(tendered) && tendered >= cashDue ? { cashTendered: tendered, change: tendered - cashDue } : {};
+          const sale = { clientId, number: saleNumber, createdAt, date: String(source.date || createdAt.slice(0, 10)), payment, paymentBreakdown, total, items, shiftId, actorName: actor.name, actorUserId: actor.id, syncedAt: now(), ...recordedCash };
+          syncedSales.push(sale);
+          const quantities = new Map(items.map((item: any) => [String(item.id), item.stockDeducted]));
+          products = products.map((product: any) => quantities.has(String(product.id)) ? { ...product, stock: Math.max(0, Number(product.stock || 0) - Number(quantities.get(String(product.id)) || 0)) } : product);
+          savedSales.unshift(sale);
+          const units = items.reduce((sum: number, item: any) => sum + item.qty, 0);
+          const cashAmount = Number(paymentBreakdown.Efectivo || 0), cardAmount = Number(paymentBreakdown.Tarjeta || 0), transferAmount = Number(paymentBreakdown.Transferencia || 0);
+          await db.prepare("UPDATE pos_cash_shifts SET cash_sales=cash_sales+?, card_sales=card_sales+?, transfer_sales=transfer_sales+?, sales_count=sales_count+1, units_sold=units_sold+?, expected_amount=CASE WHEN status='closed' THEN COALESCE(expected_amount, 0)+? ELSE expected_amount END, difference=CASE WHEN status='closed' THEN COALESCE(difference, 0)-? ELSE difference END WHERE id=?").bind(cashAmount, cardAmount, transferAmount, units, cashAmount, cashAmount, shiftId).run();
+          await db.prepare('INSERT INTO pos_synced_sales (business_id, client_id, sale_number, payload, synced_at) VALUES (?, ?, ?, ?, ?) RETURNING client_id').bind(actor.businessId, clientId, saleNumber, JSON.stringify(sale), now()).run();
+          const adjustedItems = items.filter((item: any) => item.price < item.originalPrice);
+          if (adjustedItems.length) {
+            const gifts = adjustedItems.filter((item: any) => item.isGift);
+            const discountAmount = adjustedItems.reduce((sum: number, item: any) => sum + item.discount * item.qty, 0);
+            const summary = gifts.length
+              ? `${actor.name} registró ${gifts.length === 1 ? 'un obsequio' : `${gifts.length} obsequios`} en la venta ${saleNumber}.`
+              : `${actor.name} aplicó un descuento en la venta ${saleNumber}.`;
+            await db.prepare('INSERT INTO pos_notifications (business_id,type, severity, message, actor_name, entity_type, entity_id, details, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+              .bind(actor.businessId,'Descuento u obsequio', 'critical', summary, actor.name, 'venta', saleNumber, JSON.stringify({
+                venta: saleNumber,
+                descuento_total: cop(discountAmount),
+                obsequios: gifts.length,
+                productos: adjustedItems.map((item: any) => `${item.name} ×${item.qty}: ${cop(item.originalPrice)} → ${item.isGift ? 'Obsequio' : cop(item.price)} (ajuste ${cop(item.discount * item.qty)})`).join(' · ')
+              }), now()).run();
+          }
+          synced.push({ clientId, number: saleNumber });
+          applied += 1;
         }
-        synced.push({ clientId, number: saleNumber });
-        applied += 1;
+
+        const updatedAt = now();
+        await db.prepare('UPDATE pos_business_state SET products=?, sales=?, categories=?, category_catalog_version=1, updated_at=? WHERE business_id=?').bind(JSON.stringify(products), JSON.stringify(savedSales), JSON.stringify(categories), updatedAt, actor.businessId).run();
+        if (applied > 0 && incoming.some((entry: any) => entry?.offline)) await db.prepare('INSERT INTO pos_notifications (business_id,type, severity, message, actor_name, entity_type, details, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').bind(actor.businessId,'Sincronización sin conexión', 'info', `${applied} venta${applied === 1 ? '' : 's'} pendiente${applied === 1 ? '' : 's'} se sincronizaron correctamente.`, actor.name, 'ventas', JSON.stringify({ ventas_sincronizadas: applied }), now()).run();
+        return { syncedSales, businessState: { products, sales: canReadSales(actor) ? savedSales : [], categories, receiptSettings: receiptSettings(JSON.parse(state?.receipt_settings || '{}')), synced, updatedAt } };
+      });
+      return json({ ok: true, ...result, cashShift: await activeCashShift(actor) });
+    } catch (error) {
+      if (error instanceof SaleValidationError) return json({ error: error.message }, error.status);
+      throw error;
+    }
+  }
+  if (data.action === 'void-cash-sale' || data.action === 'record-cash-sale') {
+    return json({ error: 'Actualiza DTC Stage para utilizar el registro o la anulación de ventas.' }, 410);
+  }
+  if (data.action === 'void-sale') {
+    const actor = await current(request);
+    if (!actor || (actor.role !== 'owner' && (!actor.permissions?.includes('Ventas') || !actor.permissions?.includes('Anular ventas')))) {
+      return json({ error: 'No tienes permiso para anular ventas.' }, 403);
+    }
+    const saleNumber = String(data.saleNumber || '').trim();
+    const reason = String(data.reason || '').trim();
+    if (!saleNumber || saleNumber.length > 120 || !reason || reason.length > 500) {
+      return json({ error: 'Selecciona una venta e indica un motivo de hasta 500 caracteres.' }, 400);
+    }
+
+    const result = await env.DB.transaction(async db => {
+      const state = await db.prepare('SELECT products,sales,categories,receipt_settings FROM pos_business_state WHERE business_id=? FOR UPDATE').bind(actor.businessId).first<any>();
+      const sales = JSON.parse(state?.sales || '[]');
+      const index = sales.findIndex((item: any) => String(item.number) === saleNumber);
+      const original = sales[index];
+      if (!original) return { error: 'No encontramos esa venta.', status: 404 };
+      if (original.status === 'voided') return { error: 'Esta venta ya fue anulada.', status: 409 };
+
+      const products = JSON.parse(state.products || '[]');
+      const returns = await getPriorSaleReturns(db, actor.businessId, original);
+      const returnedUnits = new Map<string, number>();
+      for (const item of returns) {
+        for (const line of JSON.parse(item.items || '[]')) {
+          const id = String(line.id);
+          returnedUnits.set(id, (returnedUnits.get(id) || 0) + saleAmount(line.qty));
+        }
+      }
+      const stockToRestore = new Map<string, { id: string; name: string; qty: number }>();
+      for (const line of original.items || []) {
+        const id = String(line.id);
+        const restock = stockToRestore.get(id) || { id, name: String(line.name || ''), qty: 0 };
+        restock.qty += saleAmount(line.stockDeducted ?? line.qty);
+        stockToRestore.set(id, restock);
+      }
+      for (const entry of stockToRestore.values()) entry.qty = Math.max(0, entry.qty - (returnedUnits.get(entry.id) || 0));
+      const activeIds = new Set(products.map((item: any) => String(item.id)));
+      const missingItems = [...stockToRestore.values()].filter(item => item.qty > 0 && !activeIds.has(item.id));
+      const updatedProducts = products.map((item: any) => {
+        const qty = stockToRestore.get(String(item.id))?.qty || 0;
+        return qty ? { ...item, stock: Number(item.stock || 0) + qty } : item;
+      });
+
+      const total = saleAmount(original.total);
+      const amountsByMethod: Record<string, number> = {};
+      let unallocated = total;
+      for (const method of salePaymentMethods) {
+        const payment = original.paymentBreakdown ? saleAmount(original.paymentBreakdown[method])
+          : String(original.payment).toLowerCase() === method.toLowerCase() ? total : 0;
+        amountsByMethod[method] = Math.min(payment, unallocated);
+        unallocated -= amountsByMethod[method];
+      }
+      if (unallocated) amountsByMethod['Sin desglose'] = unallocated;
+      const previouslyReturned = Math.min(total, returns.reduce((sum, item) => sum + saleAmount(item.amount), 0));
+      let unappliedReturn = previouslyReturned;
+      // Apply same-method refunds first. Apply any remainder to non-cash
+      // allocations before estimating the outstanding cash adjustment.
+      for (const item of returns) {
+        const sameMethod = Math.min(unappliedReturn, saleAmount(item.amount), amountsByMethod[item.payment_method] || 0);
+        if (!sameMethod) continue;
+        amountsByMethod[item.payment_method] -= sameMethod;
+        unappliedReturn -= sameMethod;
+      }
+      for (const method of ['Sin desglose', 'Tarjeta', 'Transferencia', 'Efectivo']) {
+        const credit = Math.min(unappliedReturn, amountsByMethod[method] || 0);
+        if (!credit) continue;
+        amountsByMethod[method] -= credit;
+        unappliedReturn -= credit;
       }
 
-      const updatedAt = now();
-      await db.prepare('UPDATE pos_business_state SET products=?, sales=?, categories=?, category_catalog_version=1, updated_at=? WHERE business_id=?').bind(JSON.stringify(products), JSON.stringify(savedSales), JSON.stringify(categories), updatedAt, actor.businessId).run();
-      if (applied > 0 && incoming.some((entry: any) => entry?.offline)) await db.prepare('INSERT INTO pos_notifications (business_id,type, severity, message, actor_name, entity_type, details, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').bind(actor.businessId,'Sincronización sin conexión', 'info', `${applied} venta${applied === 1 ? '' : 's'} pendiente${applied === 1 ? '' : 's'} se sincronizaron correctamente.`, actor.name, 'ventas', JSON.stringify({ ventas_sincronizadas: applied }), now()).run();
-      return { products, sales: savedSales, categories, receiptSettings: receiptSettings(JSON.parse(state?.receipt_settings || '{}')), synced, updatedAt };
+      const voidedAt = now();
+      const cash = amountsByMethod.Efectivo || 0;
+      const shift = cash > 0
+        ? await db.prepare("SELECT * FROM pos_cash_shifts WHERE business_id=? AND status='open' ORDER BY id DESC LIMIT 1 FOR UPDATE").bind(actor.businessId).first<any>()
+        : null;
+      const cashStatus = cash === 0 ? 'not_applicable' : !shift ? 'unassigned' : cash > expectedCash(shift) ? 'insufficient' : 'registered';
+      const cashShiftId = cashStatus === 'registered' ? shift.id : null;
+      if (cashShiftId != null) {
+        await db.prepare("INSERT INTO pos_cash_movements (business_id,shift_id,type,amount,reason,actor_name,created_at,category) VALUES (?,?,'out',?,?,?,?,?)")
+          .bind(actor.businessId,cashShiftId,cash,'Anulación de venta ' + saleNumber,actor.name,voidedAt,'Anulación de venta').run();
+        await db.prepare("UPDATE pos_cash_shifts SET cash_outs=cash_outs+? WHERE id=? AND business_id=?")
+          .bind(cash,cashShiftId,actor.businessId).run();
+      }
+
+      const voidAdjustment = {
+        amountsByMethod: Object.fromEntries(Object.entries(amountsByMethod).filter(([, value]) => value > 0)),
+        previouslyReturned, cashShiftId, cashStatus, missingItems,
+      };
+      const sale = { ...original, status: 'voided', voidedAt, voidedBy: actor.name, voidedById: actor.id, voidReason: reason, voidAdjustment };
+      sales[index] = sale;
+      await db.prepare('UPDATE pos_business_state SET products=?,sales=?,updated_at=? WHERE business_id=?')
+        .bind(JSON.stringify(updatedProducts),JSON.stringify(sales),voidedAt,actor.businessId).run();
+      await db.prepare('INSERT INTO pos_notifications (business_id,type,severity,message,actor_name,entity_type,entity_id,details,created_at) VALUES (?,?,?,?,?,?,?,?,?)')
+        .bind(actor.businessId,'Venta anulada','warning',actor.name + ' anuló la venta ' + saleNumber + '.',actor.name,'venta',saleNumber,JSON.stringify({ motivo: reason, ajuste: voidAdjustment }),voidedAt).run();
+      const businessState = { products: updatedProducts, sales, categories: JSON.parse(state.categories || '[]'), receiptSettings: receiptSettings(JSON.parse(state.receipt_settings || '{}')), updatedAt: voidedAt };
+      return { sale, businessState };
     });
     if ('error' in result) return json({ error: result.error }, result.status);
-    return json({ ok: true, businessState: result, cashShift: await activeCashShift(actor) });
-  }
-  if (data.action === 'void-cash-sale') {
-    const actor = await current(request); if (!actor || (actor.role !== 'owner' && !actor.permissions?.includes('Ventas'))) return json({ error: 'No tienes permiso para anular ventas.' }, 403);
-    const amount = Math.round(Number(data.amount)); if (!Number.isFinite(amount) || amount <= 0) return json({ error: 'Monto de venta no válido.' }, 400);
-    const shift = await env.DB.prepare("SELECT id, cash_sales FROM pos_cash_shifts WHERE business_id=? AND status='open' ORDER BY id DESC LIMIT 1").bind(actor.businessId).first<any>(); if (!shift) return json({ error: 'La caja está cerrada. Abre caja para ajustar esta venta.' }, 409);
-    await env.DB.prepare("UPDATE pos_cash_shifts SET cash_sales=GREATEST(0, cash_sales-?) WHERE id=? AND status='open'").bind(amount, shift.id).run();
-    return json({ shift: await activeCashShift(actor) });
+    return json({ ok: true, ...result, cashShift: await activeCashShift(actor) });
   }
   if (data.action === 'create-service-order') {
     const actor = await current(request); if (!actor || !canUseServices(actor)) return json({ error: 'No tienes permiso para crear órdenes de servicio.' }, 403);
@@ -979,15 +1113,16 @@ export async function POST(request: Request) {
     const actor = await current(request); if (!actor || !canUseReturns(actor)) return json({ error: 'No tienes permiso para registrar devoluciones.' }, 403);
     const number = String(data.saleNumber || '').trim(), amount = Math.round(Number(data.amount)), method = String(data.paymentMethod || ''), reason = String(data.reason || '').trim();
     const requestedItems = Array.isArray(data.items) ? data.items.map((item: any) => ({ id: String(item.id), qty: Math.floor(Number(item.qty) || 0) })).filter((item: any) => item.id && item.qty > 0) : [];
-    if (!number || amount <= 0 || !requestedItems.length || !['Efectivo','Tarjeta','Transferencia'].includes(method) || !reason) return json({ error: 'Completa la venta, productos, valor, medio y motivo.' }, 400);
+    if (!number || !Number.isSafeInteger(amount) || amount <= 0 || !requestedItems.length || new Set(requestedItems.map((item: any) => item.id)).size !== requestedItems.length || !['Efectivo','Tarjeta','Transferencia'].includes(method) || !reason) return json({ error: 'Completa la venta, productos, valor, medio y motivo.' }, 400);
     const result = await env.DB.transaction(async db => {
       const state = await db.prepare('SELECT products,sales,categories,receipt_settings,updated_at FROM pos_business_state WHERE business_id=? FOR UPDATE').bind(actor.businessId).first<any>();
       const products = JSON.parse(state?.products || '[]'), sales = JSON.parse(state?.sales || '[]');
       const sale = sales.find((item: any) => String(item.number) === number); if (!sale) return { error: 'No encontramos esa venta.', status: 404 };
-      const old = await db.prepare("SELECT amount,items FROM pos_returns WHERE business_id=? AND source_type='sale' AND source_id=?").bind(actor.businessId,number).all<any>();
-      const returnedAmount = (old.results || []).reduce((sum: number, item: any) => sum + Number(item.amount || 0), 0);
+      if (sale.status === 'voided') return { error: 'No se pueden devolver productos de una venta anulada.', status: 409 };
+      const old = await getPriorSaleReturns(db, actor.businessId, sale);
+      const returnedAmount = old.reduce((sum, item) => sum + saleAmount(item.amount), 0);
       if (amount > Number(sale.total || 0) - returnedAmount) return { error: 'El valor supera el saldo que puede devolverse de esta venta.', status: 400 };
-      const returnedQty = new Map<string,number>(); for (const row of old.results || []) { try { for (const item of JSON.parse(row.items || '[]')) returnedQty.set(String(item.id), (returnedQty.get(String(item.id)) || 0) + Number(item.qty || 0)); } catch {} }
+      const returnedQty = new Map<string,number>(); for (const row of old) { try { for (const item of JSON.parse(row.items || '[]')) returnedQty.set(String(item.id), (returnedQty.get(String(item.id)) || 0) + Number(item.qty || 0)); } catch {} }
       const items = requestedItems.map((item: any) => { const sold = (sale.items || []).find((line: any) => String(line.id) === item.id); return { ...item, name: sold?.name || '', price: Number(sold?.price || 0), max: Number(sold?.qty || 0) - (returnedQty.get(item.id) || 0) }; });
       if (items.some((item: any) => !item.name || item.qty > item.max)) return { error: 'Una cantidad supera lo vendido o ya devuelto.', status: 400 };
       const shift = method === 'Efectivo' ? await db.prepare("SELECT id FROM pos_cash_shifts WHERE business_id=? AND status='open' ORDER BY id DESC LIMIT 1 FOR UPDATE").bind(actor.businessId).first<any>() : null;
@@ -998,7 +1133,7 @@ export async function POST(request: Request) {
       await db.prepare('UPDATE pos_business_state SET products=?,updated_at=? WHERE business_id=?').bind(JSON.stringify(updatedProducts),createdAt,actor.businessId).run();
       if (shift) await db.batch([db.prepare("INSERT INTO pos_cash_movements (business_id,shift_id,type,amount,reason,actor_name,created_at) VALUES (?,?,'out',?,?,?,?)").bind(actor.businessId,shift.id,amount,`Devolución venta ${number} · ${reason}`,actor.name,createdAt),db.prepare('UPDATE pos_cash_shifts SET cash_outs=cash_outs+? WHERE id=?').bind(amount,shift.id)]);
       await db.prepare("INSERT INTO pos_notifications (business_id,type,severity,message,actor_name,entity_type,entity_id,details,created_at) VALUES (?,?,?,?,?,?,?,?,?)").bind(actor.businessId,'Devolución registrada','warning',`${actor.name} registró una devolución de ${cop(amount)} en la venta ${number}.`,actor.name,'devolución de mercancía',number,JSON.stringify({ motivo: reason, medio: method, valor: cop(amount), venta: number }),createdAt).run();
-      return { record: { id: insert?.id, return_type: 'sale_return', source_number: number, amount, payment_method: method, reason, restock: restock ? 1 : 0, items, actor_name: actor.name, created_at: createdAt }, businessState: { products: updatedProducts, sales, categories: JSON.parse(state?.categories || '[]'), receiptSettings: receiptSettings(JSON.parse(state?.receipt_settings || '{}')), updatedAt: createdAt } };
+      return { record: { id: insert?.id, return_type: 'sale_return', source_number: number, amount, payment_method: method, reason, restock: restock ? 1 : 0, items, actor_name: actor.name, created_at: createdAt }, businessState: { products: updatedProducts, sales: canReadSales(actor) ? sales : [], categories: JSON.parse(state?.categories || '[]'), receiptSettings: receiptSettings(JSON.parse(state?.receipt_settings || '{}')), updatedAt: createdAt } };
     });
     if ('error' in result) return json({ error: result.error }, result.status);
     return json({ ok: true, record: result.record, businessState: result.businessState, cashShift: await activeCashShift(actor) });
@@ -1006,28 +1141,29 @@ export async function POST(request: Request) {
   if (data.action === 'save-business-state') {
     const actor = await current(request); if (!actor) return json({ error: 'Sesión requerida.' }, 401);
     const products = Array.isArray(data.products) ? data.products : [];
-    const sales = Array.isArray(data.sales) ? data.sales : [];
     const categories = Array.isArray(data.categories) ? data.categories.map((item: unknown) => String(item).trim()).filter(Boolean) : [];
-    const savedState = await env.DB.prepare('SELECT products, sales, categories, receipt_settings, updated_at FROM pos_business_state WHERE business_id=?').bind(actor.businessId).first<{ products: string; sales: string; categories: string; receipt_settings: string; updated_at: string }>();
-    const baseUpdatedAt = String(data.baseUpdatedAt || '');
-    if (baseUpdatedAt && savedState?.updated_at && savedState.updated_at !== baseUpdatedAt) {
-      return json({ error: 'El negocio fue actualizado desde otra sesión. Recarga antes de continuar para proteger la información.' }, 409);
-    }
-    const savedProducts = savedState ? JSON.parse(savedState.products || '[]') : [];
-    const duplicateCode = newlyIntroducedDuplicate(savedProducts, products);
-    if (duplicateCode) return json({ error: `El código “${duplicateCode}” ya está asignado a otro producto. Usa un código diferente.` }, 409);
-    let savedReceiptSettings = receiptSettings(data.receiptSettings);
-    if (actor.role === 'worker') {
-      savedReceiptSettings = receiptSettings(JSON.parse(savedState?.receipt_settings || '{}'));
-      const incomingIds = new Set(products.map((item: any) => String(item?.id)));
-      if (savedProducts.some((item: any) => !incomingIds.has(String(item?.id)))) return json({ error: 'Los trabajadores no pueden borrar productos del inventario.' }, 403);
-    }
-    const updatedAt = now();
-    // Workers record sales through sync-sales. Preserve the database's current
-    // history during a general save, even if a sale was committed concurrently.
-    const canReplaceSales = actor.role === 'owner';
-    await env.DB.prepare("INSERT INTO pos_business_state (id, business_id, products, sales, categories, receipt_settings, category_catalog_version, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?) ON CONFLICT (id) DO UPDATE SET products=EXCLUDED.products, sales=CASE WHEN ? THEN EXCLUDED.sales ELSE pos_business_state.sales END, categories=EXCLUDED.categories, receipt_settings=EXCLUDED.receipt_settings, category_catalog_version=1, updated_at=EXCLUDED.updated_at").bind(actor.businessId, actor.businessId, JSON.stringify(products), JSON.stringify(canReplaceSales ? sales : []), JSON.stringify(categories), JSON.stringify(savedReceiptSettings), updatedAt, canReplaceSales).run();
-    return json({ ok: true, updatedAt });
+    const result = await env.DB.transaction(async db => {
+      const savedState = await db.prepare('SELECT products, sales, categories, receipt_settings, updated_at FROM pos_business_state WHERE business_id=? FOR UPDATE').bind(actor.businessId).first<{ products: string; sales: string; categories: string; receipt_settings: string; updated_at: string }>();
+      const baseUpdatedAt = String(data.baseUpdatedAt || '');
+      if (baseUpdatedAt && savedState?.updated_at && savedState.updated_at !== baseUpdatedAt) {
+        return { error: 'El negocio fue actualizado desde otra sesión. Recarga antes de continuar para proteger la información.', status: 409 };
+      }
+      const savedProducts = savedState ? JSON.parse(savedState.products || '[]') : [];
+      const duplicateCode = newlyIntroducedDuplicate(savedProducts, products);
+      if (duplicateCode) return { error: `El código “${duplicateCode}” ya está asignado a otro producto. Usa un código diferente.`, status: 409 };
+      let savedReceiptSettings = receiptSettings(data.receiptSettings);
+      if (actor.role === 'worker') {
+        savedReceiptSettings = receiptSettings(JSON.parse(savedState?.receipt_settings || '{}'));
+        const incomingIds = new Set(products.map((item: any) => String(item?.id)));
+        if (savedProducts.some((item: any) => !incomingIds.has(String(item?.id)))) return { error: 'Los trabajadores no pueden borrar productos del inventario.', status: 403 };
+      }
+      const updatedAt = now();
+      await db.prepare("INSERT INTO pos_business_state (id,business_id,products,sales,categories,receipt_settings,category_catalog_version,updated_at) VALUES (?,?,?,'[]',?,?,1,?) ON CONFLICT (id) DO UPDATE SET products=EXCLUDED.products,categories=EXCLUDED.categories,receipt_settings=EXCLUDED.receipt_settings,category_catalog_version=1,updated_at=EXCLUDED.updated_at")
+        .bind(actor.businessId,actor.businessId,JSON.stringify(products),JSON.stringify(categories),JSON.stringify(savedReceiptSettings),updatedAt).run();
+      return { updatedAt };
+    });
+    if ('error' in result) return json({ error: result.error }, result.status);
+    return json({ ok: true, ...result });
   }
   if (data.action === 'restore-backup') {
     return json({ error: 'La restauración global desde el POS está deshabilitada.' }, 410);
