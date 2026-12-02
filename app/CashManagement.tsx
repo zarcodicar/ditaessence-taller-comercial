@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { ArrowDownCircle, ArrowUpCircle, Banknote, ClipboardCheck, History, LockKeyhole, PlusCircle, Printer, RefreshCw, UserRound, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
@@ -11,6 +12,12 @@ const money = new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP
 type CashMovement = { id: number; type: 'in' | 'out'; amount: number; reason: string; actor_name: string; created_at: string; category?: string; reversal_of?: number; reversible?: boolean };
 type Closure = { id: number; opening_amount: number; cash_sales: number; card_sales?: number; transfer_sales?: number; other_sales?: number; repair_cash_income?: number; repair_card_income?: number; repair_transfer_income?: number; sales_count?: number; units_sold?: number; cash_entries: number; cash_outs: number; expected_amount: number; counted_amount: number; difference: number; opened_by_name: string; opened_at: string; closed_by_name: string; closed_at: string; close_observation?: string; movements?: CashMovement[] | string };
 type Props = { shift: any; paper?: '58mm' | '80mm' | 'A4'; canSeeFinancials?: boolean; canManageCash?: boolean; canRecordMovements?: boolean; onShiftChange: (shift: any) => void; onNotice?: (message: string) => void };
+
+function closingResult(value: number) {
+  if (value < 0) return { label: 'Faltante', style: 'shortage' };
+  if (value > 0) return { label: 'Sobrante', style: 'surplus' };
+  return { label: 'Caja cuadrada', style: 'balanced' };
+}
 
 export function CashManagement(props: Props) {
   const [from, setFrom] = useState(''); const [to, setTo] = useState(''); const [closures, setClosures] = useState<Closure[]>([]); const [loading, setLoading] = useState(false); const [historyError, setHistoryError] = useState('');
@@ -119,7 +126,7 @@ function CashOperations({ shift, paper, canSeeFinancials, canManageCash, canReco
   }
 
   const alert = error && <p className="cash-error" role="alert">{error}</p>;
-  if (!shift) return <section className="cash-center">
+  if (!shift) return <section className="cash-center cash-center-compact">
     {finished ? <section className="cash-closed"><LockKeyhole /><h2>Caja cerrada</h2><p>El conteo quedó registrado.</p>
       {receipt && <Button variant="outline" onClick={() => setShowReceipt(true)}><Printer />Ver comprobante</Button>}
       <Button onClick={() => { setFinished(false); setOpening(''); }}>Abrir nuevo turno</Button>
@@ -187,10 +194,22 @@ function CashClosuresHistory({ paper, from, to, onFromChange, onToChange, closur
   const [balance, setBalance] = useState('');
   const names = [...new Set(closures.map(item => item.closed_by_name).filter(Boolean))].sort();
   const visible = closures.filter(item => (!responsible || item.closed_by_name === responsible) && (!balance || Math.sign(Number(item.difference)) === Number(balance)));
-  return <section className="cash-history"><header><div><span><History /> Historial de cierres</span><h2>Cierres de caja</h2><p>Consulta y vuelve a imprimir cada cierre por fecha, responsable y diferencia de efectivo.</p></div><Button variant="outline" onClick={() => void onRefresh()} disabled={loading}><RefreshCw className={loading ? 'spin' : ''} />Actualizar</Button></header><div className="cash-history-filters"><DateRangePicker from={from} to={to} onFromChange={onFromChange} onToChange={onToChange} /><label>Responsable<select value={responsible} onChange={event => setResponsible(event.target.value)}><option value="">Todos</option>{names.map(name => <option key={name}>{name}</option>)}</select></label><label>Cuadre<select value={balance} onChange={event => setBalance(event.target.value)}><option value="">Todos</option><option value="0">Cuadrada</option><option value="1">Sobrante</option><option value="-1">Faltante</option></select></label><span>{loading ? 'Cargando cierres…' : `${visible.length} cierre${visible.length === 1 ? '' : 's'} encontrado${visible.length === 1 ? '' : 's'}`}</span></div>{error && <p className="cash-error">{error}</p>}{!loading && !error && (visible.length ? <div className="cash-history-list">{visible.map(closure => { const difference = Number(closure.difference || 0); return <article key={closure.id} className="cash-history-row"><div className="cash-history-person"><UserRound /><div><b>Turno #{closure.id} · {closure.closed_by_name || 'Sin responsable'}</b><small>Cerró {new Date(closure.closed_at).toLocaleString('es-CO', { dateStyle: 'medium', timeStyle: 'short' })}</small></div></div><div><small>Fondo / ventas</small><b>{money.format(Number(closure.opening_amount || 0))} / {money.format(Number(closure.cash_sales || 0))}</b></div><div><small>Esperado / contado</small><b>{money.format(Number(closure.expected_amount || 0))} / {money.format(Number(closure.counted_amount || 0))}</b></div><div className={difference === 0 ? 'cash-history-balanced' : 'cash-history-difference'}><small>Diferencia</small><b>{money.format(difference)}</b></div><Button className="cash-history-print" variant="outline" onClick={() => setReceipt(closure)}><Printer />Imprimir</Button></article>; })}</div> : <p className="cash-history-empty">No hay cierres registrados para este rango de fechas.</p>)}{receipt && <CashCloseReceipt paper={paper} receipt={receipt} onClose={() => setReceipt(null)} />}</section>;
+  return <section className="cash-history"><header><div><span><History /> Historial de cierres</span><h2>Cierres de caja</h2><p>Consulta y vuelve a imprimir cada cierre por fecha, responsable y diferencia de efectivo.</p></div><Button variant="outline" onClick={() => void onRefresh()} disabled={loading}><RefreshCw className={loading ? 'spin' : ''} />Actualizar</Button></header><div className="cash-history-filters"><DateRangePicker from={from} to={to} onFromChange={onFromChange} onToChange={onToChange} /><label><span>Responsable</span><select aria-label="Responsable" value={responsible} onChange={event => setResponsible(event.target.value)}><option value="">Todos</option>{names.map(name => <option key={name}>{name}</option>)}</select></label><label><span>Resultado</span><select aria-label="Resultado" value={balance} onChange={event => setBalance(event.target.value)}><option value="">Todos</option><option value="0">Cuadrada</option><option value="1">Sobrante</option><option value="-1">Faltante</option></select></label><span>{loading ? 'Cargando cierres…' : `${visible.length} cierre${visible.length === 1 ? '' : 's'} encontrado${visible.length === 1 ? '' : 's'}`}</span></div>{error && <p className="cash-error">{error}</p>}{!loading && !error && (visible.length ? <div className="cash-history-list">{visible.map(closure => { const difference = Number(closure.difference || 0); const result = closingResult(difference); return <article key={closure.id} className="cash-history-row"><div className="cash-history-person"><UserRound /><div><b>Turno #{closure.id} · {closure.closed_by_name || 'Sin responsable'}</b><small>Cerró {new Date(closure.closed_at).toLocaleString('es-CO', { dateStyle: 'medium', timeStyle: 'short' })}</small></div></div><div><small>Fondo / ventas</small><b>{money.format(Number(closure.opening_amount || 0))} / {money.format(Number(closure.cash_sales || 0))}</b></div><div><small>Esperado / contado</small><b>{money.format(Number(closure.expected_amount || 0))} / {money.format(Number(closure.counted_amount || 0))}</b></div><div className={"cash-closing-result " + result.style}><small>{result.label}</small><b>{money.format(Math.abs(difference))}</b></div><Button className="cash-history-print" variant="outline" onClick={() => setReceipt(closure)}><Printer />Ver comprobante</Button></article>; })}</div> : <p className="cash-history-empty">No hay cierres registrados para este rango de fechas.</p>)}{receipt && <CashCloseReceipt paper={paper} receipt={receipt} onClose={() => setReceipt(null)} />}</section>;
 }
 
 function CashCloseReceipt({ receipt, paper = '80mm', onClose }: { receipt: Closure; paper?: Props['paper']; onClose: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const target = dialog.current;
+    const previous = document.activeElement;
+    target?.showModal();
+    return () => {
+      target?.close();
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true });
+    };
+  }, []);
+  const difference = Number(receipt.difference || 0);
+  const result = closingResult(difference);
   let movements: CashMovement[] = [];
   if (Array.isArray(receipt.movements)) movements = receipt.movements;
   else if (typeof receipt.movements === 'string') { try { const parsed = JSON.parse(receipt.movements); if (Array.isArray(parsed)) movements = parsed; } catch { movements = []; } }
@@ -199,19 +218,26 @@ function CashCloseReceipt({ receipt, paper = '80mm', onClose }: { receipt: Closu
   const totalSales = cashSales + cardSales + transferSales + otherSales, totalRepairs = repairCash + repairCard + repairTransfer;
   const openedAt = new Date(receipt.opened_at).toLocaleString('es-CO', { dateStyle: 'medium', timeStyle: 'short' });
   const closedAt = new Date(receipt.closed_at).toLocaleString('es-CO', { dateStyle: 'medium', timeStyle: 'short' });
-  return <div className="cash-close-receipt-backdrop" role="dialog" aria-modal="true" aria-label={`Comprobante de cierre ${receipt.id}`} onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
+  return createPortal(<dialog ref={dialog} className="cash-close-receipt-backdrop cash-receipt-dialog" aria-labelledby="cash-receipt-title"
+    onCancel={event => { event.preventDefault(); onClose(); }}
+    onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
     <section className={"cash-close-receipt print-receipt pos-paper-" + paper}>
-      <header><div><b>DTC Stage</b><h2>Comprobante de cierre de caja</h2><p>Turno #{receipt.id}</p></div><button className="cash-receipt-close" aria-label="Cerrar comprobante" onClick={onClose}><X /></button></header>
+      <header><div><b>DTC Stage</b><h2 id="cash-receipt-title">Comprobante de cierre de caja</h2><p>Turno #{receipt.id}</p></div><button className="cash-receipt-close" aria-label="Cerrar comprobante" onClick={onClose}><X /></button></header>
+      <div className={"cash-closing-result cash-receipt-result " + result.style}><b>{result.label}</b><strong>{money.format(Math.abs(difference))}</strong></div>
       <div className="cash-receipt-meta"><div><span>Apertura</span><b>{openedAt}</b><small>{receipt.opened_by_name}</small></div><div><span>Cierre</span><b>{closedAt}</b><small>{receipt.closed_by_name}</small></div></div>
-      <div className="cash-receipt-values">
+      <div className="cash-receipt-groups">
+      <section className="cash-receipt-values"><h3>Ventas de mercancía</h3>
         <p><span>Ventas registradas</span><b>{Number(receipt.sales_count || 0)}</b></p><p><span>Unidades vendidas</span><b>{Number(receipt.units_sold || 0)}</b></p>
         <p><span>Ventas en efectivo</span><b>{money.format(cashSales)}</b></p><p><span>Ventas con tarjeta</span><b>{money.format(cardSales)}</b></p><p><span>Ventas por transferencia</span><b>{money.format(transferSales)}</b></p>{otherSales > 0 && <p><span>Otros medios de pago</span><b>{money.format(otherSales)}</b></p>}
-        <p className="total"><span>Total vendido</span><b>{money.format(totalSales)}</b></p><p><span>Pagos de reparaciones</span><b>{money.format(totalRepairs)}</b></p><p><span>Reparaciones en efectivo</span><b>{money.format(repairCash)}</b></p><p><span>Fondo inicial</span><b>{money.format(Number(receipt.opening_amount || 0))}</b></p><p><span>Entradas adicionales</span><b>{money.format(Number(receipt.cash_entries || 0))}</b></p><p><span>Salidas adicionales</span><b>− {money.format(Number(receipt.cash_outs || 0))}</b></p>
-        <p className="total"><span>Efectivo esperado</span><b>{money.format(Number(receipt.expected_amount || 0))}</b></p><p><span>Efectivo contado</span><b>{money.format(Number(receipt.counted_amount || 0))}</b></p><p className={Number(receipt.difference || 0) === 0 ? 'balanced' : 'difference'}><span>Diferencia</span><b>{money.format(Number(receipt.difference || 0))}</b></p>
+        <p className="total"><span>Total vendido</span><b>{money.format(totalSales)}</b></p></section>
+      <section className="cash-receipt-values"><h3>Cobros de reparaciones</h3><p><span>Efectivo</span><b>{money.format(repairCash)}</b></p><p><span>Tarjeta</span><b>{money.format(repairCard)}</b></p><p><span>Transferencia</span><b>{money.format(repairTransfer)}</b></p><p className="total"><span>Total de reparaciones</span><b>{money.format(totalRepairs)}</b></p></section>
+      <section className="cash-receipt-values"><h3>Control de efectivo</h3><p><span>Fondo inicial</span><b>{money.format(Number(receipt.opening_amount || 0))}</b></p><p><span>Entradas adicionales</span><b>{money.format(Number(receipt.cash_entries || 0))}</b></p><p><span>Salidas adicionales</span><b>− {money.format(Number(receipt.cash_outs || 0))}</b></p>
+        <p className="total"><span>Efectivo esperado</span><b>{money.format(Number(receipt.expected_amount || 0))}</b></p><p><span>Efectivo contado</span><b>{money.format(Number(receipt.counted_amount || 0))}</b></p>
+        </section>
       </div>
-      <section className="cash-receipt-movements"><h3>Movimientos del turno</h3>{movements.length ? movements.map(move => <article key={move.id}><div><b>{move.type === 'in' ? 'Entrada' : 'Salida'} · {move.reason}</b><small>{move.actor_name} · {new Date(move.created_at).toLocaleString('es-CO', { dateStyle: 'short', timeStyle: 'short' })}</small></div><strong>{move.type === 'in' ? '+' : '−'} {money.format(Number(move.amount || 0))}</strong></article>) : <p>Sin entradas o salidas adicionales.</p>}</section>
+      <section className="cash-receipt-movements"><h3>Movimientos adicionales</h3>{movements.length ? movements.map(move => <article key={move.id}><div><b>{move.type === 'in' ? 'Entrada' : 'Salida'} · {move.reason}</b><small>{move.actor_name} · {new Date(move.created_at).toLocaleString('es-CO', { dateStyle: 'short', timeStyle: 'short' })}</small></div><strong>{move.type === 'in' ? '+' : '−'} {money.format(Number(move.amount || 0))}</strong></article>) : <p>Sin entradas o salidas adicionales.</p>}</section>
       {receipt.close_observation && <p>Observación: {receipt.close_observation}</p>}
       <footer><p>Este comprobante registra ventas, movimientos y conteo del turno.</p><div className="cash-receipt-actions"><Button variant="outline" onClick={onClose}>Cerrar</Button><Button onClick={() => window.print()}><Printer />Imprimir cierre</Button></div></footer>
     </section>
-  </div>;
+  </dialog>, document.body);
 }
