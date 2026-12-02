@@ -58,7 +58,7 @@ function mergePendingSales(products: Product[], sales: any[], pending: OfflineSa
 }
 
 export default function Home() {
-  const isDemo = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('demo') === '1';
+  const [isDemo, setIsDemo] = useState(false);
   const [account, setAccount] = useState<any>(null);
   const [authReady, setAuthReady] = useState(false);
   const [section, setSection] = useState('Punto de venta');
@@ -111,8 +111,11 @@ export default function Home() {
   }, []);
   useEffect(() => {
     const cached = localValue<any>(scopedStorageKey(OFFLINE_SNAPSHOT), null);
-    const requestedBusinessCode = typeof window === 'undefined' ? '' : new URLSearchParams(window.location.search).get('business')?.trim() || '';
-    const openSession = isDemo
+    const params = new URLSearchParams(window.location.search);
+    const demoRequested = params.get('demo') === '1';
+    setIsDemo(demoRequested);
+    const requestedBusinessCode = params.get('business')?.trim() || '';
+    const openSession = demoRequested
       ? fetch('/api/auth', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'demo-login' }) })
       : Promise.resolve();
     openSession.then(response => {
@@ -160,7 +163,7 @@ export default function Home() {
       setOnline(false);
       setAuthReady(true);
     });
-  }, [isDemo]);
+  }, []);
   useEffect(() => {
     if (!businessReady || !account) return;
     const offlineProducts = products.map(product => ({ ...product, image: '' }));
