@@ -10,6 +10,7 @@ const emptySupplier = { id:0,name:'',contact:'',archived:false };
 export function InventorySuppliers({ onClose }: { onClose: () => void }) {
   const [suppliers,setSuppliers] = useState<Supplier[]>([]);
   const [receipts,setReceipts] = useState<Receipt[]>([]);
+  const [query,setQuery] = useState('');
   const [selected,setSelected] = useState('');
   const [form,setForm] = useState<Supplier>(emptySupplier);
   const [error,setError] = useState('');
@@ -43,7 +44,8 @@ export function InventorySuppliers({ onClose }: { onClose: () => void }) {
       </fieldset>
     </form>
     {error&&<p role="alert">{error}</p>}
-    {suppliers.map(item=><article className="inventory-reception-line" key={item.id}><b>{item.name}{item.archived?' · Archivado':''}</b>{item.contact&&<span>{item.contact}</span>}<div className="inventory-reception-matches"><Button variant="outline" onClick={()=>setForm(item)}>Editar</Button><Button variant="outline" onClick={()=>setSelected(item.name)}>Ver recepciones</Button></div></article>)}
+    <label>Buscar proveedor<input value={query} onChange={event=>setQuery(event.target.value)} /></label>
+    {suppliers.filter(item=>[item.name,item.contact].join(" ").toLocaleLowerCase("es").includes(query.trim().toLocaleLowerCase("es"))).map(item=><article className="inventory-reception-line" key={item.id}><b>{item.name}{item.archived?' · Archivado':''}</b>{item.contact&&<span>{item.contact}</span>}<div className="inventory-reception-matches"><Button variant="outline" onClick={()=>setForm(item)}>Editar</Button><Button variant="outline" onClick={()=>setSelected(item.name)}>Ver recepciones</Button></div></article>)}
     {selected&&<section><h4>Recepciones de {selected}</h4>{receipts.length?receipts.map(item=><p key={item.id}>{item.reference||'Sin referencia'} · {item.actor_name} · {new Date(item.created_at).toLocaleString('es-CO')}</p>):<p>Sin recepciones registradas.</p>}</section>}
   </section></div>;
 }

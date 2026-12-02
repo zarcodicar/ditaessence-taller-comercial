@@ -63,40 +63,53 @@ export function InventoryImport({ products, onSaved, onClose }: { products: { ba
   }
   return <div className="inventory-modal-backdrop"><section className="inventory-modal inventory-reception" role="dialog" aria-modal="true" aria-label="Importar inventario">
     <div className="inventory-modal-heading"><div><h3>Importar inventario</h3><p>Usa CSV o Excel .xlsx. Conserva los códigos como texto y escribe el costo y el precio en pesos enteros. Las existencias se registran mediante movimientos.</p></div><Button variant="outline" disabled={busy} onClick={onClose}>Cerrar</Button></div>
-    <Button variant="outline" onClick={template}>Descargar plantilla CSV</Button>
+    <div className="inventory-reception-matches"><Button variant="outline" onClick={template}>Plantilla CSV</Button><a className="inventory-file-link" href="/plantilla-inventario.xlsx" download>Plantilla Excel</a></div>
     <label>Archivo de inventario<input type="file" accept=".csv,.xlsx" disabled={busy} onChange={event => void select(event.target.files?.[0])} /></label>
     {error && <p role="alert">{error}</p>}
-    {preview.length > 0 && <section><h4>Vista previa · {preview.length} productos</h4><ul>{preview.slice(0,15).map(item=><li key={item.code}>{item.action === 'crear' ? 'Crear' : 'Actualizar'} · {item.code} · {item.name}</li>)}</ul>{preview.length > 15 && <small>Mostrando los primeros 15 del lote.</small>}</section>}
+    {preview.length > 0 && <section><h4>Vista previa · {preview.length} {preview.length === 1 ? "producto" : "productos"}</h4><p>{preview.filter(item=>item.action==="crear").length} para crear · {preview.filter(item=>item.action==="actualizar").length} para actualizar</p><ul>{preview.slice(0,15).map(item=><li key={item.code}>{item.action === 'crear' ? 'Crear' : 'Actualizar'} · {item.code} · {item.name}</li>)}</ul>{preview.length > 15 && <small>Mostrando los primeros 15 del lote.</small>}</section>}
     <div className="inventory-reception-actions"><Button disabled={busy || !preview.length} onClick={() => void save()}>Confirmar importación</Button></div>
   </section></div>;
 }
 
-export function InventoryLabel({ product, onClose }: { product: { name: string; barcode?: string; sku?: string }; onClose: () => void }) {
+export function InventoryLabel({ product, onClose }: { product: { name: string; barcode?: string; sku?: string; price?: number }; onClose: () => void }) {
   const code = product.barcode || product.sku || '';
   const [quantity,setQuantity] = useState(1);
+  const [width,setWidth] = useState(55);
+  const [height,setHeight] = useState(30);
+  const [showName,setShowName] = useState(true);
+  const [showPrice,setShowPrice] = useState(false);
+  const validSize = Number.isFinite(width) && width >= 25 && width <= 150 && Number.isFinite(height) && height >= 15 && height <= 100 && height - (showName ? 6 : 0) - (showPrice ? 5 : 0) - 3 >= 8;
+  const price = new Intl.NumberFormat('es-CO',{style:'currency',currency:'COP',maximumFractionDigits:0}).format(Number(product.price || 0));
   const [error,setError] = useState('');
   let barcode = '';
   try { if (code && code !== 'SIN-CÓDIGO') { const canvas=document.createElement('canvas'); JsBarcode(canvas,code,{format:'CODE128',width:2,height:42,margin:10}); barcode=canvas.toDataURL(); } } catch {}
   function print() {
-    if (!barcode || !Number.isInteger(quantity) || quantity < 1 || quantity > 100) return;
+    if (!barcode || !validSize || !Number.isInteger(quantity) || quantity < 1 || quantity > 100) return;
     const popup=window.open('','_blank','popup,width=700,height=650');
     if (!popup) { setError('El navegador bloqueó la ventana de impresión.'); return; }
     popup.opener=null;
     popup.document.title='Etiquetas de inventario';
-    const style=popup.document.createElement('style'); style.textContent='body{display:flex;flex-wrap:wrap;gap:5mm;font:12px sans-serif}article{width:55mm;text-align:center;break-inside:avoid}img{display:block;max-width:100%;margin:auto}'; popup.document.head.append(style);
+    const style=popup.document.createElement('style'); style.textContent='@page{margin:4mm} body{display:flex;flex-wrap:wrap;gap:3mm;font:11px sans-serif;margin:0}article{box-sizing:border-box;width:'+width+'mm;height:'+height+'mm;text-align:center;break-inside:avoid;display:grid;place-content:center;padding:1.5mm}strong{overflow-wrap:anywhere}img{display:block;max-width:100%;max-height:'+(height-(showName?6:0)-(showPrice?5:0)-3)+'mm;object-fit:contain;margin:auto}'; popup.document.head.append(style);
     const images: Promise<void>[]=[];
     for(let index=0;index<quantity;index++){
       const article=popup.document.createElement('article'); const name=popup.document.createElement('strong');name.textContent=product.name;
       const image=popup.document.createElement('img');images.push(new Promise(resolve=>{image.onload=()=>resolve();image.onerror=()=>resolve()})); image.src=barcode;
-      article.append(name,image);popup.document.body.append(article);
+      if (showName) article.append(name);
+      article.append(image);
+      if (showPrice) { const value=popup.document.createElement("span"); value.textContent=price; article.append(value); }
+      popup.document.body.append(article);
     }
     void Promise.all(images).then(()=>{ if(!popup.closed){popup.focus();popup.print();} });
   }
   return <div className="inventory-modal-backdrop"><section className="inventory-modal inventory-reception" role="dialog" aria-modal="true" aria-label="Etiqueta de producto">
     <div className="inventory-modal-heading"><h3>{product.name}</h3><Button variant="outline" onClick={onClose}>Cerrar</Button></div>
-    {barcode ? <img src={barcode} alt={code} /> : <p>Guarda un código compatible con Code 128 para imprimir la etiqueta.</p>}
-    <label>Cantidad de etiquetas<input type="number" min="1" max="100" step="1" value={quantity} onChange={event=>setQuantity(Number(event.target.value))} /></label>
+    {barcode ? <div className="inventory-label-preview" style={{ width: validSize ? "min(100%, " + width + "mm)" : undefined, minHeight: validSize ? height + "mm" : undefined }}>{showName && <strong>{product.name}</strong>}<img src={barcode} alt={code} />{showPrice && <span>{price}</span>}</div> : <p>Guarda un código compatible con Code 128 para imprimir la etiqueta.</p>}
+    <div className="inventory-history-filters">
+    <label>Ancho (mm)<input type="number" min="25" max="150" value={width} onChange={event=>setWidth(Number(event.target.value))}/></label>
+    <label>Alto (mm)<input type="number" min="15" max="100" value={height} onChange={event=>setHeight(Number(event.target.value))}/></label>
+    <label>Cantidad de etiquetas<input type="number" min="1" max="100" step="1" value={quantity} onChange={event=>setQuantity(Number(event.target.value))} /></label></div>
+    <label><input type="checkbox" checked={showName} onChange={event=>setShowName(event.target.checked)}/> Incluir nombre</label><label><input type="checkbox" checked={showPrice} onChange={event=>setShowPrice(event.target.checked)}/> Incluir precio</label>
     {error && <p role="alert">{error}</p>}
-    <Button disabled={!barcode || quantity<1 || quantity>100 || !Number.isInteger(quantity)} onClick={print}>Imprimir etiquetas</Button>
+    <Button disabled={!barcode || !validSize || quantity<1 || quantity>100 || !Number.isInteger(quantity)} onClick={print}>Imprimir etiquetas</Button>
   </section></div>;
 }

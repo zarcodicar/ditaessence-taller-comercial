@@ -29,6 +29,7 @@ export function InventoryReception({ products, onSaved, onClose }: { products: P
   const attempt = useRef<{ body: string; id: string } | null>(null);
   const term = query.trim().toLocaleLowerCase('es');
   const matches = term ? products.filter(product => [product.name, product.sku, product.barcode].some(value => value?.toLocaleLowerCase('es').includes(term))) : [];
+  const receiptTotal = items.reduce((sum,item)=>sum+Number(item.quantity)*Number(item.cost),0);
   const add = (product: Product) => {
     const id = String(product.id);
     setItems(current => current.some(item => item.id === id) ? current : [...current, { id, quantity: '1', cost: '', identifiers: '' }]);
@@ -70,7 +71,7 @@ export function InventoryReception({ products, onSaved, onClose }: { products: P
         {term && <div className="inventory-reception-matches">{matches.length ? matches.slice(0, 10).map(product => <Button type="button" key={product.id} variant="outline" onClick={() => add(product)}>{product.name} · {product.stock} disponibles</Button>) : <p>No se encontraron productos.</p>}</div>}
         {items.map(item => {
           const product = products.find(value => String(value.id) === item.id);
-          return <section className="inventory-reception-line" key={item.id}>
+          return <section className="inventory-reception-line inventory-reception-item" key={item.id}>
             <h4>{product?.name ?? 'Producto'}</h4>
             <p>Existencia {product?.stock ?? '—'} · Después de recibir {product ? product.stock + Number(item.quantity) : '—'}</p>
             <label>Cantidad<input required type="number" min="1" max="1000000" step="1" value={item.quantity} onChange={event => update(item.id, 'quantity', event.target.value)} /></label>
@@ -84,6 +85,7 @@ export function InventoryReception({ products, onSaved, onClose }: { products: P
         <label>Referencia de compra (opcional)<input maxLength={150} value={reference} onChange={event => setReference(event.target.value)} /></label>
         <label>Observaciones (opcional)<input maxLength={500} value={notes} onChange={event => setNotes(event.target.value)} /></label>
       </fieldset>
+      {items.length > 0 && <p className="inventory-reception-total"><span>Costo total de la recepción</span><strong>{money.format(receiptTotal)}</strong></p>}
       {error && <p role="alert">{error}</p>}
       <div className="inventory-reception-actions"><Button type="button" variant="outline" disabled={busy} onClick={onClose}>Cancelar</Button><Button type="submit" disabled={busy || !items.length}>{busy ? 'Registrando…' : 'Registrar recepción'}</Button></div>
     </form>

@@ -84,6 +84,9 @@ export function InventoryControl({
   const [categoryFilter, setCategoryFilter] = useState('Todas');
   const [query, setQuery] = useState('');
   const [form, setForm] = useState(blank());
+  const [initialUnits,setInitialUnits] = useState<string[]>([]);
+  const savingProduct = useRef(false);
+  const [saving,setSaving] = useState(false);
   const [formError, setFormError] = useState('');
   const [editing, setEditing] = useState<any>(() => openOnEntry && canManage ? 'new' : null);
   const productActionRef = useRef<HTMLElement | null>(null);
@@ -94,6 +97,7 @@ export function InventoryControl({
   }, [editorOpen]);
   const [creatingCategory, setCreatingCategory] = useState(false);
   const [editingCategory, setEditingCategory] = useState<string | null>(null);
+  const [categoryQuery,setCategoryQuery] = useState('');
   const [newCategory, setNewCategory] = useState('');
   const [page, setPage] = useState(0);
   const [order, setOrder] = useState('name');
@@ -148,6 +152,7 @@ export function InventoryControl({
     });
   };
   const openNew = () => {
+    setInitialUnits([]);
     if (!canManage) return;
     productActionRef.current = document.activeElement as HTMLElement | null;
     setEditing('new');
@@ -172,7 +177,8 @@ export function InventoryControl({
       usage: product.usage || 'both',
     });
   };
-  const save = () => {
+  const save = async () => {
+    if (savingProduct.current) return;
     const requestedCategory = form.category.trim();
     const category =
       categories.find(
@@ -198,7 +204,6 @@ export function InventoryControl({
       onNotice?.(message);
       return;
     }
-    if (form.serialized && editing === "new" && Number(form.stock) !== 0) { setFormError("Registra las unidades identificadas desde Entrada rápida. La existencia inicial debe quedar en cero."); return; }
     const product = {
       id: editing === 'new' ? Date.now() : editing.id,
       name: form.name.trim(),
@@ -213,8 +218,15 @@ export function InventoryControl({
       usage: form.usage,
       category,
     };
-    editing === 'new' ? add(product) : update(product);
-    close();
+    const count = Number(form.stock);
+    const units = form.serialized && editing === 'new' && count > 0 ? Array.from({length:Math.min(count,100)}, (_, index) => (initialUnits[index] || '').trim()) : [];
+    if (form.serialized && editing === 'new' && (!Number.isSafeInteger(count) || count < 0 || count > 100 || units.some(value => !value))) { setFormError('Identifica cada unidad inicial. Se permiten hasta 100 unidades por alta.'); return; }
+    savingProduct.current = true; setSaving(true);
+    try {
+      if (editing === 'new') await add(product,units); else update(product);
+      close();
+    } catch (failure) { setFormError(failure instanceof Error ? failure.message : 'No fue posible guardar el producto.'); }
+    finally { savingProduct.current = false; setSaving(false); }
   };
   const createCategory = () => {
     const name = newCategory.trim();
@@ -250,17 +262,17 @@ export function InventoryControl({
     setEditingCategory(null);
     setNewCategory('');
   };
-  const archiveCategory = async () => {
+  const archiveCategory = async (category = categoryFilter) => {
     if (
       !canDeleteCategories ||
-      categoryFilter === 'Todas' ||
+      category === 'Todas' ||
       !window.confirm(
-        `¿Archivar la categoría “${categoryFilter}”? Los productos que la usan quedarán como “Sin categoría”, pero no serán eliminados.`,
+        `¿Archivar la categoría “${category}”? Los productos que la usan quedarán como “Sin categoría”, pero no serán eliminados.`,
       )
     )
       return;
     try {
-      await onInventoryChange({action:"archive-inventory-category",category:categoryFilter});
+      await onInventoryChange({action:"archive-inventory-category",category});
       setCategoryFilter("Todas");
     } catch (failure) { onNotice?.(failure instanceof Error ? failure.message : "No se pudo archivar la categoría."); }
   };
@@ -320,14 +332,14 @@ export function InventoryControl({
     movementBusy.current = true;
     setMovementError('');
     try {
-      await onInventoryChange(movement);
+      await onInventoryChange({ ...movement,quantity:(movement.direction === "decrease" ? -1 : 1) * Number(movement.quantity),units:movement.identifiers.split(/\r?\n/).map((value: string)=>value.trim()).filter(Boolean) });
       setMovement(null);
     } catch (error) { setMovementError(error instanceof Error ? error.message : 'No fue posible registrar el movimiento.'); }
     finally { movementBusy.current = false; }
   }
   function askMovement(product: any, action: string) {
     setMovementError('');
-    setMovement({ productId: product.id, name: product.name, action, reactivate: Boolean(product.archivedAt), quantity: '', reason: '', requestId: crypto.randomUUID() });
+    setMovement({ productId: product.id, name: product.name, action, reactivate: Boolean(product.archivedAt), stock:Number(product.stock), serialized:product.serialized, direction:"increase", identifiers:"", quantity: '', reason: '', requestId: crypto.randomUUID() });
   }
   return (
     <section className="inventory-view">
@@ -376,7 +388,7 @@ export function InventoryControl({
           icon={<TriangleAlert />}
           color="amber"
           label="Alertas stock bajo"
-          value={`${low} productos`}
+          value={`${low} ${low === 1 ? "producto" : "productos"}`}
           note="Revisar reposición"
         />
         <Stat
@@ -427,7 +439,7 @@ export function InventoryControl({
           <div className="inventory-category-actions">
             <Button variant="outline" onClick={() => setCreatingCategory(true)}>
               <PlusCircle />
-              Nueva categoría
+              Gestionar categorías
             </Button>
             {canEditCategories && categoryFilter !== 'Todas' && (
               <Button
@@ -472,9 +484,11 @@ export function InventoryControl({
               </Button>
             </>
           )}
+          {(canEditCategories || canImport || canExport || canSeeHistory) && <details className="inventory-tool-menu"><summary>Más herramientas</summary><div>
           {canEditCategories && <Button variant="outline" onClick={() => setSuppliersOpen(true)}>Proveedores</Button>}
           {canImport && <Button variant="outline" onClick={() => setImportOpen(true)}>Importar CSV o Excel</Button>}
           {canSeeHistory && <Button variant="outline" onClick={() => setHistory('')}>Movimientos</Button>}
+          </div></details>}
           {canReceive && <Button variant="outline" onClick={() => setReceiving(true)}><Barcode />Entrada rápida</Button>}
         </div>
       </div>
@@ -571,6 +585,7 @@ export function InventoryControl({
                   {(canManage || canSeeHistory) && (
                     <td data-label="Acciones">
                       <div className="row-actions">
+                        <details><summary>Acciones</summary><div className="inventory-row-menu-items">
                         {(p.barcode || (p.sku && p.sku !== "SIN-CÓDIGO")) && <Button variant="outline" size="sm" onClick={() => setLabelProduct(p)}>Etiqueta</Button>}
                         {canSeeHistory && <Button variant="outline" size="sm" onClick={() => setHistory(String(p.id))}>Movimientos</Button>}
                         {canSeeHistory && p.serialized && <Button variant="outline" size="sm" onClick={() => setUnitList(String(p.id))}>Unidades</Button>}
@@ -584,6 +599,7 @@ export function InventoryControl({
                         </Button>}
                         {canAdjust && !p.archivedAt && <Button variant="outline" size="sm" onClick={() => askMovement(p, "adjust-inventory")}>Ajustar</Button>}
                         {canDelete && <Button variant="outline" size="sm" onClick={() => askMovement(p, "archive-inventory")}>{p.archivedAt ? "Reactivar" : "Archivar"}</Button>}
+                        </div></details>
                       </div>
                     </td>
                   )}
@@ -608,11 +624,15 @@ export function InventoryControl({
       {movement && <div className="inventory-modal-backdrop"><form className="inventory-modal inventory-reception" role="dialog" aria-modal="true" aria-label="Movimiento de inventario" onSubmit={registerMovement}>
         <h3>{movement.action === "adjust-inventory" ? "Ajustar existencias" : movement.reactivate ? "Reactivar producto" : "Archivar producto"} · {movement.name}</h3>
         {movement.action === "adjust-inventory" && <fieldset>
-          <label>Cantidad a sumar o restar<input type="number" step="1" required value={movement.quantity} onChange={event => setMovement({ ...movement, quantity: event.target.value, requestId: crypto.randomUUID() })} /></label>
+          <div className="inventory-adjustment-summary"><span>Existencia actual <b>{movement.stock}</b></span><span>Existencia resultante <b>{movement.stock + (movement.direction === "decrease" ? -1 : 1) * Number(movement.quantity || 0)}</b></span></div>
+          <label>Tipo de ajuste<select value={movement.direction} onChange={event=>setMovement({...movement,direction:event.target.value,identifiers:"",requestId:crypto.randomUUID()})}><option value="increase">Aumentar existencias</option><option value="decrease">Disminuir existencias</option></select></label>
+          <label>Cantidad<input type="number" step="1" min="1" max={movement.direction === "decrease" ? movement.stock : movement.serialized ? 100 : 1000000} required value={movement.quantity} onChange={event => setMovement({ ...movement, quantity: event.target.value, requestId: crypto.randomUUID() })} /></label>
+          {movement.serialized && <label>Unidades afectadas<textarea required value={movement.identifiers} placeholder={movement.direction === "decrease" ? "Escanea o escribe un identificador disponible por línea" : "Una unidad por línea. Para Dual SIM, separa los IMEI con /"} onChange={event=>setMovement({...movement,identifiers:event.target.value,requestId:crypto.randomUUID()})}/></label>}
           <label>Motivo<input required maxLength={500} value={movement.reason} onChange={event => setMovement({ ...movement, reason: event.target.value, requestId: crypto.randomUUID() })} /></label>
         </fieldset>}
+        {movement.action === "archive-inventory" && <p>{movement.reactivate ? "El producto volverá a estar disponible según sus permisos de uso. Su historial se conserva." : movement.stock > 0 ? "Este producto aún tiene existencias. Registra los movimientos correspondientes antes de archivarlo." : "El producto dejará de aparecer en el catálogo activo. Su historial se conserva y puedes reactivarlo cuando quieras."}</p>}
         {movementError && <p role="alert">{movementError}</p>}
-        <div className="inventory-reception-actions"><Button type="button" variant="outline" onClick={() => { if (!movementBusy.current) setMovement(null); }}>Cancelar</Button><Button type="submit">Confirmar</Button></div>
+        <div className="inventory-reception-actions"><Button type="button" variant="outline" onClick={() => { if (!movementBusy.current) setMovement(null); }}>Cancelar</Button><Button type="submit" disabled={movement.action === "archive-inventory" && !movement.reactivate && movement.stock > 0}>Confirmar</Button></div>
       </form></div>}
       {canReceive && receiving && <InventoryReception products={products} onSaved={onReceived} onClose={() => setReceiving(false)} />}
       {canManage && editing && (
@@ -642,7 +662,7 @@ export function InventoryControl({
                 <p>
                   {editing === 'new'
                     ? 'Registra costos, precio, categoría opcional y existencias del producto.'
-                    : 'Actualiza la información, existencias o imagen.'}
+                    : 'Actualiza la ficha del producto. Las existencias cambian mediante movimientos.'}
                 </p>
               </div>
               <button aria-label="Cerrar" onClick={close}>
@@ -651,6 +671,13 @@ export function InventoryControl({
             </div>
             {formError && <div className="inventory-form-error" role="alert"><TriangleAlert /><span>{formError}</span></div>}
             <div className="inventory-form">
+              <label className="inventory-field-wide">Nombre del producto *<input ref={productNameRef} value={form.name} onChange={event => setForm({ ...form, name: event.target.value })} placeholder="Ej. Cargador rápido 25 W" /></label>
+              <label className="inventory-field-wide" htmlFor="inventory-barcode">Código de barras</label>
+              <div className="inventory-field-wide inventory-code-field">
+                <input id="inventory-barcode" value={form.barcode} onChange={event => { setForm({ ...form, barcode: event.target.value }); setFormError(""); }} placeholder="Escribe o escanea el código" />
+                <Button variant="outline" type="button" disabled={Boolean(form.barcode.trim() && form.barcode !== "SIN-CÓDIGO")} onClick={() => setForm(current => ({ ...current, barcode: "DTC" + crypto.randomUUID().replace(/-/g, "").slice(0, 12).toUpperCase() }))}>Generar código interno</Button>
+                <small>Para generar otro código, borra primero el actual.</small>
+              </div>
               <label>
                 Categoría <small>(opcional)</small>
                 <select
@@ -667,14 +694,11 @@ export function InventoryControl({
                   ))}
                 </select>
               </label>
-              <Button variant="outline" type="button" onClick={() => setForm(current => ({ ...current, barcode: "DTC" + crypto.randomUUID().replace(/-/g, "").slice(0, 12).toUpperCase() }))}>Generar código interno</Button>
-              <label>Uso del producto<select value={form.usage} onChange={event => setForm({ ...form, usage: event.target.value })}><option value="both">Venta y reparaciones</option><option value="sale">Solo venta</option><option value="repair">Solo reparaciones</option></select></label>
-              <label>Control individual<select disabled={editing !== "new" && Number(form.stock) !== 0} value={form.serialized} onChange={event => setForm({ ...form, serialized: event.target.value })}>
+              <label>Uso del producto<select value={form.usage} onChange={event => setForm({ ...form, usage: event.target.value })}><option value="both">Venta y reparaciones</option><option value="sale">Solo venta</option><option value="repair">Solo reparaciones</option></select><small>{form.usage === "sale" ? "Disponible en Punto de venta." : form.usage === "repair" ? "Disponible como repuesto en órdenes de servicio." : "Disponible en Punto de venta y en órdenes de servicio."}</small></label>
+              <label>Tipo de control de inventario<select disabled={editing !== "new" && Number(form.stock) !== 0} value={form.serialized} onChange={event => setForm({ ...form, serialized: event.target.value })}>
                 <option value="">Por cantidad</option><option value="imei">Por IMEI</option><option value="serial">Por número de serie</option>
-              </select></label>
+              </select><small>{form.serialized === "imei" ? "Identifica cada equipo por IMEI y permite un segundo IMEI en Dual SIM." : form.serialized === "serial" ? "Identifica cada unidad con su número de serie." : "Controla las existencias contando unidades, sin identificadores individuales."}</small></label>
               {[
-                ['name', 'Producto *', 'Ej. Cargador rápido 25W'],
-                ['barcode', 'Código de barras', 'Escanea con el lector láser'],
                 ['cost', 'Costo de compra *', '0'],
                 ['price', 'Precio de venta *', '0'],
                 ['stock', editing === 'new' ? 'Existencia inicial *' : 'Existencia actual', '0'],
@@ -685,17 +709,13 @@ export function InventoryControl({
                   <label key={key}>
                     {label}
                     <input
-                      ref={key === 'name' ? productNameRef : undefined}
-                      type={
-                        ['cost', 'price', 'stock', 'min'].includes(key)
-                          ? 'number'
-                          : 'text'
-                      }
+                      type={key === "cost" || key === "price" ? "text" : "number"}
+                      inputMode="numeric"
                       min="0"
                       readOnly={(key === "stock" && editing !== "new") || (!canEditPrices && (key === "price" || key === "cost"))}
-                      value={(form as any)[key]}
+                      value={(key === "cost" || key === "price") && (form as any)[key] !== "" ? money.format(Number((form as any)[key])) : (form as any)[key]}
                       onChange={(e) => {
-                        setForm({ ...form, [key]: e.target.value });
+                        setForm({ ...form, [key]: key === "cost" || key === "price" ? e.target.value.replace(/\D/g, "").slice(0, 10) : e.target.value });
                         if (key === 'barcode') setFormError('');
                       }}
                       placeholder={placeholder}
@@ -703,6 +723,11 @@ export function InventoryControl({
                   </label>
                 ))}
             </div>
+            {editing === 'new' && form.serialized && Number(form.stock) > 0 && <fieldset className="inventory-initial-units">
+              <legend>Unidades iniciales</legend>
+              <p>{form.serialized === 'imei' ? 'Escanea o escribe un IMEI por unidad. Para Dual SIM, separa ambos con /. La cantidad debe coincidir.' : 'Escanea o escribe un número de serie por unidad.'}</p>
+              {Array.from({length:Math.min(Number(form.stock),100)}, (_, index) => <label key={index}>Unidad {index + 1}<input value={initialUnits[index] || ''} onChange={event => setInitialUnits(previous => { const next = [...previous]; next[index] = event.target.value; return next; })} onKeyDown={event => { if(event.key === 'Enter') { event.preventDefault(); (event.currentTarget.parentElement?.nextElementSibling?.querySelector('input') as HTMLInputElement | null)?.focus(); } }} /></label>)}
+            </fieldset>}
             <p className="inventory-cost-help">
 {canSeeCosts && form.price !== "" && <>Ganancia bruta unitaria {money.format(Number(form.price) - Number(form.cost))} · Margen bruto {Number(form.price) > 0 ? (((Number(form.price) - Number(form.cost)) / Number(form.price)) * 100).toFixed(1) + "%" : "—"} · Rentabilidad sobre costo {Number(form.cost) > 0 ? (((Number(form.price) - Number(form.cost)) / Number(form.cost)) * 100).toFixed(1) + "%" : "—"}{Number(form.price) < Number(form.cost) && <strong> · Precio inferior al costo</strong>}</>}
             </p>
@@ -738,7 +763,7 @@ export function InventoryControl({
               </Button>
               <Button
                 disabled={
-                  !form.name.trim() ||
+                  saving || !form.name.trim() ||
                   !form.price ||
                   form.stock === ''
                 }
@@ -762,7 +787,7 @@ export function InventoryControl({
           >
             <div className="inventory-modal-heading">
               <div>
-                <h3>Nueva categoría</h3>
+                <h3>Gestionar categorías</h3>
                 <p>
                   Crea categorías como Audífonos, Cargadores, Fundas o las que
                   necesite el negocio.
@@ -779,10 +804,17 @@ export function InventoryControl({
                 <X />
               </button>
             </div>
+            <label>Buscar categoría<input value={categoryQuery} onChange={event=>setCategoryQuery(event.target.value)} placeholder="Escribe un nombre" /></label>
+            <div className="inventory-category-directory">
+              {categories.filter((item: string)=>item.toLocaleLowerCase("es").includes(categoryQuery.trim().toLocaleLowerCase("es"))).map((item: string)=><div key={item}>
+                <span>{item}</span>
+                <Button type="button" variant="outline" size="sm" onClick={()=>{setCreatingCategory(false);setEditingCategory(item);setNewCategory(item);}}>Editar</Button>
+                <Button type="button" variant="outline" size="sm" onClick={()=>void archiveCategory(item)}>Archivar</Button>
+              </div>)}
+            </div>
             <label>
-              Nombre de la categoría
+              Nombre de la nueva categoría
               <input
-                autoFocus
                 value={newCategory}
                 onChange={(event) => setNewCategory(event.target.value)}
                 placeholder="Ej. Audífonos"
