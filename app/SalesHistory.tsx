@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import { Banknote, ChevronLeft, ChevronRight, CircleOff, CreditCard, Download, Eye, Gift, Printer, ReceiptText, Search, WalletCards, X } from "lucide-react";
 import { DateRangePicker } from "./DateRangePicker";
 import { DEFAULT_RECEIPT_SETTINGS, receiptSettings as normalizeReceiptSettings, type ReceiptSettings } from "./receipt-settings";
+import { hasDescriptiveVoidReason, MIN_VOID_REASON } from "./sale-void-reason";
 import "./sales-history.css";
 
 type SaleItem = {
@@ -190,7 +191,7 @@ export function SalesHistory({ sales, products, canVoid = false, canExport = tru
 
   async function confirmVoid(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!current || !canVoid || !onVoid || isVoided(current) || !reason.trim() || requestPending.current) return;
+    if (!current || !canVoid || !onVoid || isVoided(current) || !hasDescriptiveVoidReason(reason) || requestPending.current) return;
     requestPending.current = true;
     setVoiding(true);
     setError("");
@@ -227,7 +228,7 @@ export function SalesHistory({ sales, products, canVoid = false, canExport = tru
       </div>
       {rows.length ? <div className="history-results">
         <table className="history-table" aria-label="Transacciones">
-          <thead><tr><th scope="col">Comprobante</th><th scope="col">Fecha</th><th scope="col">Responsable</th><th scope="col">Pago</th><th scope="col">Estado</th><th scope="col">Total original</th><th scope="col">Acciones</th></tr></thead>
+          <thead><tr><th scope="col">Comprobante</th><th scope="col">Fecha</th><th scope="col">Responsable</th><th scope="col">Pago</th><th scope="col">Estado</th><th scope="col" className="history-total-cell">Importe total</th><th scope="col">Acciones</th></tr></thead>
           <tbody>{rows.map(sale => {
             const date = saleDate(sale);
             const items = sale.items?.length ?? 0;
@@ -237,7 +238,7 @@ export function SalesHistory({ sales, products, canVoid = false, canExport = tru
               <td data-label="Responsable">{sale.actorName || "Sin registro"}</td>
               <td data-label="Pago"><Payment payment={sale.payment} /></td>
               <td data-label="Estado"><SaleStatus sale={sale} /></td>
-              <td data-label="Total original"><strong>{money.format(sale.total)}</strong></td>
+              <td className="history-total-cell" data-label="Importe total"><strong>{money.format(sale.total)}</strong></td>
               <td className="history-row-actions">
                 <button className="history-button" type="button" onClick={() => showSale(sale, "detail")} aria-label={"Detalle de " + sale.number}><Eye aria-hidden="true" />Detalle</button>
                 <button className="history-button history-icon-button" type="button" onClick={() => showSale(sale, "receipt")} aria-label={"Comprobante de " + sale.number} title="Ver comprobante"><ReceiptText aria-hidden="true" /></button>
@@ -259,9 +260,10 @@ export function SalesHistory({ sales, products, canVoid = false, canExport = tru
           <SaleDetail sale={current} />
           {voidPrompt ? <form className="history-void-form" onSubmit={confirmVoid}>
             <h3>Anular venta</h3><p>La venta quedará registrada como anulada. Se ajustarán las existencias y los saldos pendientes. Los pagos electrónicos requieren su propia gestión.</p>
-            <label>Motivo de anulación<textarea autoFocus required maxLength={500} rows={3} value={reason} onChange={event => setReason(event.target.value)} /></label>
+            <label>Motivo de anulación<textarea autoFocus required aria-describedby="sale-void-reason-help" maxLength={500} rows={3} value={reason} onChange={event => setReason(event.target.value)} /></label>
+            <small id="sale-void-reason-help">Explica qué ocurrió. Escribe al menos {MIN_VOID_REASON} letras o números.</small>
             {error && <p role="alert" className="history-error">{error}</p>}
-            <div className="history-dialog-actions"><button className="history-button" type="button" disabled={voiding} onClick={() => setVoidPrompt(false)}>Cancelar</button><button className="history-button history-danger" type="submit" disabled={!reason.trim() || voiding}>{voiding ? "Anulando…" : "Confirmar anulación"}</button></div>
+            <div className="history-dialog-actions"><button className="history-button" type="button" disabled={voiding} onClick={() => setVoidPrompt(false)}>Cancelar</button><button className="history-button history-danger" type="submit" disabled={!hasDescriptiveVoidReason(reason) || voiding}>{voiding ? "Anulando…" : "Confirmar anulación"}</button></div>
           </form> : <div className="history-dialog-actions">
             {canVoid && onVoid && !isVoided(current) && <button type="button" className="history-button history-danger" onClick={() => { setReason(""); setError(""); setVoidPrompt(true); }}><CircleOff aria-hidden="true" />Anular venta</button>}
             <button type="button" className="history-button history-primary" onClick={() => showSale(current, "receipt")}><ReceiptText aria-hidden="true" />Ver comprobante</button>

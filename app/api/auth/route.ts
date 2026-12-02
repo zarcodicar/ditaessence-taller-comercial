@@ -1,3 +1,4 @@
+import { hasDescriptiveVoidReason } from '../../sale-void-reason';
 import { cashCategories } from '../../cash-settings';
 import { ensureLedger, readLedger, createSettlement, paySettlements } from '@/db/technician-ledger';
 import { env } from '@/db/railway';
@@ -104,9 +105,13 @@ const demoProducts = [
   { id: 106, name: 'Mouse inalámbrico compacto', sku: 'MOU-WL-01', barcode: '7709001001066', price: 39000, cost: 21000, stock: 10, min: 3, category: 'Computadores', image: '/demo-products/mouse-inalambrico.png' },
 ];
 const demoSales = [
-  { clientId: 'demo-sale-001', number: 'V-00001', createdAt: '2026-11-26T09:14:00.000Z', date: '2026-11-26', payment: 'Efectivo', paymentBreakdown: { Efectivo: 67000 }, total: 67000, items: [{ id: 101, name: 'Cable USB-C reforzado 1 m', qty: 1, price: 18000, originalPrice: 18000, cost: 8500 }, { id: 102, name: 'Cargador rápido 25 W USB-C', qty: 1, price: 49000, originalPrice: 49000, cost: 28000 }] },
-  { clientId: 'demo-sale-003', number: 'V-00003', createdAt: '2026-11-26T11:20:00.000Z', date: '2026-11-26', payment: 'Transferencia', paymentBreakdown: { Transferencia: 47000 }, total: 47000, items: [{ id: 103, name: 'Vidrio templado Samsung A54', qty: 1, price: 15000, originalPrice: 15000, cost: 4200 }, { id: 105, name: 'Funda antigolpes iPhone 13', qty: 1, price: 32000, originalPrice: 32000, cost: 14500 }] },
-  { clientId: 'demo-sale-004', number: 'V-00004', createdAt: '2026-11-26T12:05:00.000Z', date: '2026-11-26', payment: 'Pago dividido', paymentBreakdown: { Efectivo: 20000, Tarjeta: 19000 }, total: 39000, items: [{ id: 106, name: 'Mouse inalámbrico compacto', qty: 1, price: 39000, originalPrice: 39000, cost: 21000 }] },
+  { clientId: 'demo-sale-001', number: 'V-00001', actorName: 'Sofía Herrera', cashTendered: 70000, change: 3000, createdAt: '2026-11-26T09:14:00.000Z', date: '2026-11-26', payment: 'Efectivo', paymentBreakdown: { Efectivo: 67000 }, total: 67000, items: [{ id: 101, name: 'Cable USB-C reforzado 1 m', qty: 1, price: 18000, originalPrice: 18000, cost: 8500 }, { id: 102, name: 'Cargador rápido 25 W USB-C', qty: 1, price: 49000, originalPrice: 49000, cost: 28000 }] },
+  { clientId: 'demo-sale-003', number: 'V-00003', actorName: 'Mateo Ruiz', createdAt: '2026-11-26T11:20:00.000Z', date: '2026-11-26', payment: 'Transferencia', paymentBreakdown: { Transferencia: 47000 }, total: 47000, items: [{ id: 103, name: 'Vidrio templado Samsung A54', qty: 1, price: 15000, originalPrice: 15000, cost: 4200 }, { id: 105, name: 'Funda antigolpes iPhone 13', qty: 1, price: 32000, originalPrice: 32000, cost: 14500 }] },
+  { clientId: 'demo-sale-004', number: 'V-00004', actorName: 'Sofía Herrera', createdAt: '2026-11-26T12:05:00.000Z', date: '2026-11-26', payment: 'Pago dividido', paymentBreakdown: { Efectivo: 20000, Tarjeta: 19000 }, total: 39000, items: [{ id: 106, name: 'Mouse inalámbrico compacto', qty: 1, price: 39000, originalPrice: 39000, cost: 21000 }] },
+  { clientId: 'demo-sale-005', number: 'V-00005', actorName: 'Mateo Ruiz', createdAt: '2026-11-26T12:30:00.000Z', date: '2026-11-26', payment: 'Tarjeta', paymentBreakdown: { Tarjeta: 16000 }, total: 16000,
+    items: [{ id: 101, name: 'Cable USB-C reforzado 1 m', qty: 1, price: 16000, originalPrice: 18000, discount: 2000, cost: 8500 }],
+    status: 'voided', voidedAt: '2026-11-26T12:36:00.000Z', voidedBy: 'Sofía Herrera', voidReason: 'Se corrigió una compra duplicada en el mostrador.',
+    voidAdjustment: { amountsByMethod: { Tarjeta: 16000 }, previouslyReturned: 0, cashShiftId: null, cashStatus: 'not_applicable', missingItems: [] } },
 ];
 async function seedDemoData() {
   const businessId = 1;
@@ -812,8 +817,8 @@ export async function POST(request: Request) {
     }
     const saleNumber = String(data.saleNumber || '').trim();
     const reason = String(data.reason || '').trim();
-    if (!saleNumber || saleNumber.length > 120 || !reason || reason.length > 500) {
-      return json({ error: 'Selecciona una venta e indica un motivo de hasta 500 caracteres.' }, 400);
+    if (!saleNumber || saleNumber.length > 120 || !hasDescriptiveVoidReason(reason) || reason.length > 500) {
+      return json({ error: 'Selecciona una venta e indica un motivo con al menos 10 letras o números y máximo 500 caracteres.' }, 400);
     }
 
     const result = await env.DB.transaction(async db => {

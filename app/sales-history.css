@@ -195,3 +195,28 @@
   .sales-ledger .history-table { display: block !important; width: 100%; min-width: 0 !important; }
   .sales-ledger .history-table tbody { display: block !important; }
 }
+
+@media screen {
+  .sales-ledger .history-table thead th,
+  .history-dialog .history-table thead th {
+    background: #202936 !important;
+    color: #eef5ff !important;
+    border-bottom: 1px solid #465163;
+  }
+  .history-table .history-total-cell { text-align: right; }
+  .history-total-cell strong { color: #dcfca7; font-size: .95rem; font-weight: 850; white-space: nowrap; }
+  .history-payment { color: #eef5ff; line-height: 1.35; font-weight: 700; }
+  .history-table td > small, .history-detail-payment dt, .history-detail-meta dt,
+  .history-void-form small { color: #c0ccdb; }
+  .history-void-form small { display: block; margin-top: .35rem; }
+  .history-printed-status { text-align: center; font-weight: 850; }
+}
+@media print {
+  .history-receipt .history-printed-status { display: block !important; color: #000 !important; border: 2px solid #000 !important; text-align: center; font-weight: 900; }
+}
+@media screen {
+  .sales-ledger table.history-table :is(th, td).history-total-cell { display: table-cell !important; }
+}
+@media screen and (max-width: 850px) {
+  .sales-ledger table.history-table td.history-total-cell { display: block !important; }
+}
