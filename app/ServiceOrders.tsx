@@ -876,7 +876,7 @@ export function ServiceOrderExit({
           <span><LogOut /> Entrega de equipos</span>
           <small>Busca una orden lista, registra el pago y entrégala al cliente.</small>
         </div>
-        <Button variant="outline" onClick={() => void open()}>
+        <Button variant="secondary" className="pos-deliver-order" onClick={() => void open()}>
           <LogOut /> Entregar orden
         </Button>
       </section>

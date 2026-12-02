@@ -227,7 +227,7 @@ export function PointOfSale({ cashOpen, canSeeCosts, products, cart, cartPrices 
             <ShoppingCart />
             <div>
               <b>Carrito de venta</b>
-              <small>{lines.length ? `${lines.length} productos agregados` : "Listo para escanear"}</small>
+              <small>{lines.length ? `${lines.length} ${lines.length === 1 ? "producto agregado" : "productos agregados"}` : "Listo para escanear"}</small>
             </div>
           </div>
           <Button variant="destructive" size="sm" disabled={busy} onClick={() => Object.keys(cart).forEach((id) => setQty(Number(id), 0))}>
@@ -334,7 +334,10 @@ export function PointOfSale({ cashOpen, canSeeCosts, products, cart, cartPrices 
                 if (Number.isSafeInteger(Number(digits))) setCashTendered(digits);
               }} onKeyDown={event => { if (event.key === 'Enter' && !event.repeat) void complete(); }}/>
               <div><button onClick={() => setCashTendered(String(total))}>Pago exacto</button>{suggestions.map(value => <button key={value} onClick={() => setCashTendered(String(value))}>{money.format(value)}</button>)}</div>
-              <small aria-live="polite">{cashMissing ? 'Faltan ' + money.format(cashMissing) : 'Cambio ' + money.format(cashDifference)}</small>
+              <div className={cashMissing ? "pos-cash-result is-missing" : "pos-cash-result"} role="status">
+                <span>{cashMissing ? "Dinero faltante" : "Cambio"}</span>
+                <strong>{money.format(cashMissing || cashDifference)}</strong>
+              </div>
             </section>}
         </div>
         <div className="pos-checkout-footer">
