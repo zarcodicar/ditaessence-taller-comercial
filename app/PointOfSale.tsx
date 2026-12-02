@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Barcode, CreditCard, FileText, Gift, Minus, Pencil, Plus, ReceiptText, Search, ShoppingCart, Tag, Trash2, WalletCards, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Switch } from "@/components/ui/switch";
 import { DEFAULT_RECEIPT_SETTINGS, receiptSettings as normalizeReceiptSettings } from "./receipt-settings";
 import { ServiceOrderExit } from "./ServiceOrders";
 
@@ -283,7 +284,7 @@ export function PointOfSale({ cashOpen, canSeeCosts, products, cart, cartPrices 
           </div>
           <div className="pos-summary">
             <label className="pos-invoice">
-              <input type="checkbox" checked={autoPrint} onChange={(e) => setAutoPrint(e.target.checked)} />
+              <Switch checked={autoPrint} onCheckedChange={setAutoPrint} />
               <FileText />
               Imprimir recibo automáticamente
             </label>

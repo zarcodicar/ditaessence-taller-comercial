@@ -5,6 +5,7 @@ export type ReceiptSettings = {
   thankYou: string;
   warranty: string;
   cashCalculator: boolean;
+  blindCashClose: boolean;
   paper: '58mm' | '80mm' | 'A4';
   logo: string;
 };
@@ -16,6 +17,7 @@ export const DEFAULT_RECEIPT_SETTINGS: ReceiptSettings = {
   thankYou: 'Gracias por su compra',
   warranty: '',
   cashCalculator: false,
+  blindCashClose: true,
   paper: '80mm',
   logo: '',
 };
@@ -29,6 +31,7 @@ export function receiptSettings(value: unknown): ReceiptSettings {
     thankYou: String(source.thankYou ?? DEFAULT_RECEIPT_SETTINGS.thankYou).trim() || DEFAULT_RECEIPT_SETTINGS.thankYou,
     warranty: String(source.warranty ?? '').trim(),
     cashCalculator: source.cashCalculator === true,
+    blindCashClose: source.blindCashClose !== false,
     paper: source.paper === '58mm' || source.paper === 'A4' ? source.paper : '80mm',
     logo: typeof source.logo === 'string' && /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(source.logo) && source.logo.length <= 350000 ? source.logo : '',
   };

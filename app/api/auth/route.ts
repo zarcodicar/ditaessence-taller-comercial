@@ -1,3 +1,4 @@
+import { cashCategories } from '../../cash-settings';
 import { ensureLedger, readLedger, createSettlement, paySettlements } from '@/db/technician-ledger';
 import { env } from '@/db/railway';
 import { DEFAULT_RECEIPT_SETTINGS, receiptSettings } from '../../receipt-settings';
@@ -253,12 +254,18 @@ async function initializeTables() {
   for (const table of ['pos_users','pos_employees','pos_sessions','pos_notifications','pos_cash_shifts','pos_cash_movements','pos_business_state','pos_synced_sales','pos_service_orders','pos_service_order_events','pos_service_payments','pos_service_parts','pos_service_settings','pos_service_technician_commissions','pos_employee_payroll','pos_returns','pos_service_photos','pos_technician_settlements','pos_technician_settlement_items']) {
     try { await env.DB.prepare(`ALTER TABLE ${table} ADD COLUMN business_id BIGINT NOT NULL DEFAULT 1`).run(); } catch { /* La columna ya existe. */ }
   }
+  await env.DB.prepare('ALTER TABLE pos_cash_shifts ADD COLUMN IF NOT EXISTS close_observation TEXT').run();
+  await env.DB.prepare('ALTER TABLE pos_cash_movements ADD COLUMN IF NOT EXISTS category TEXT, ADD COLUMN IF NOT EXISTS request_id TEXT, ADD COLUMN IF NOT EXISTS reversal_of BIGINT').run();
+  await env.DB.prepare('CREATE UNIQUE INDEX IF NOT EXISTS idx_cash_movements_request ON pos_cash_movements(business_id, request_id) WHERE request_id IS NOT NULL').run();
+  await env.DB.prepare('CREATE UNIQUE INDEX IF NOT EXISTS idx_cash_movements_reversal ON pos_cash_movements(business_id, reversal_of) WHERE reversal_of IS NOT NULL').run();
   // El usuario solo debe ser único dentro de su propio negocio. La restricción
   // antigua era global y bloqueaba, por ejemplo, que dos clientes distintos
   // usaran el mismo usuario de administrador. PostgreSQL crea esta restricción
   // con este nombre para la columna definida como UNIQUE.
   try { await env.DB.prepare('ALTER TABLE pos_users DROP CONSTRAINT IF EXISTS pos_users_username_key').run(); } catch { /* Instalaciones antiguas compatibles. */ }
   await env.DB.prepare('CREATE UNIQUE INDEX IF NOT EXISTS idx_pos_users_business_username ON pos_users(business_id, username)').run();
+  await env.DB.prepare('CREATE UNIQUE INDEX IF NOT EXISTS idx_service_orders_business_number ON pos_service_orders(business_id, order_number)').run();
+  await env.DB.prepare('ALTER TABLE pos_service_orders DROP CONSTRAINT IF EXISTS pos_service_orders_order_number_key').run();
   // Antes solo podía existir una caja abierta para toda la aplicación. Ahora
   // cada negocio conserva su propia caja, sin bloquear a los demás.
   await env.DB.prepare('DROP INDEX IF EXISTS idx_pos_cash_shifts_single_open').run();
@@ -340,12 +347,21 @@ function canUseReturns(user: any) {
     || user?.permissions?.includes('Órdenes de servicio');
 }
 function canSeeCashTotals(user: any) { return user?.role === 'owner' || user?.permissions?.includes('Ver indicadores financieros'); }
+async function canViewShift(user: any) {
+  if (canSeeCashTotals(user)) return true;
+  if (!canUseCash(user)) return false;
+  const state = await env.DB.prepare('SELECT receipt_settings FROM pos_business_state WHERE business_id=?').bind(user.businessId).first<{receipt_settings: string}>();
+  return !receiptSettings(JSON.parse(state?.receipt_settings || '{}')).blindCashClose;
+}
+function expectedCash(shift: any) {
+  return Number(shift.opening_amount) + Number(shift.cash_sales) + Number(shift.repair_cash_income || 0) + Number(shift.cash_entries) - Number(shift.cash_outs);
+}
 async function activeCashShift(user: any) {
   if (!user) return null;
   const shift = await env.DB.prepare("SELECT * FROM pos_cash_shifts WHERE business_id=? AND status='open' ORDER BY id DESC LIMIT 1").bind(user.businessId || 1).first<any>();
   if (!shift) return null;
-  if (!canSeeCashTotals(user)) return { id: shift.id, status: shift.status, opened_by_user_id: shift.opened_by_user_id, opened_by_name: shift.opened_by_name, opened_at: shift.opened_at };
-  const movements = await env.DB.prepare('SELECT id, shift_id, type, amount, reason, actor_name, created_at FROM pos_cash_movements WHERE shift_id=? ORDER BY id DESC').bind(shift.id).all<any>();
+  if (!await canViewShift(user)) return { id: shift.id, status: shift.status, opened_by_user_id: shift.opened_by_user_id, opened_by_name: shift.opened_by_name, opened_at: shift.opened_at };
+  const movements = await env.DB.prepare('SELECT id, shift_id, type, amount, reason, actor_name, created_at, category, reversal_of, (request_id IS NOT NULL AND reversal_of IS NULL) AS reversible FROM pos_cash_movements WHERE shift_id=? ORDER BY id DESC').bind(shift.id).all<any>();
   return { ...shift, movements: movements.results || [] };
 }
 
@@ -508,8 +524,8 @@ export async function GET(request: Request) {
     if (!user || user.role !== 'owner') return json({ error: 'Solo el propietario puede consultar los cierres de caja.' }, 403);
     const from = url.searchParams.get('from') || '';
     const to = url.searchParams.get('to') || '';
-    const closures = await env.DB.prepare(`SELECT s.id, s.opening_amount, s.cash_sales, s.card_sales, s.transfer_sales, s.other_sales, s.repair_cash_income, s.repair_card_income, s.repair_transfer_income, s.sales_count, s.units_sold, s.cash_entries, s.cash_outs, s.expected_amount, s.counted_amount, s.difference, s.opened_by_name, s.opened_at, s.closed_by_name, s.closed_at,
-        COALESCE((SELECT jsonb_agg(jsonb_build_object('id', m.id, 'type', m.type, 'amount', m.amount, 'reason', m.reason, 'actor_name', m.actor_name, 'created_at', m.created_at) ORDER BY m.created_at) FROM pos_cash_movements m WHERE m.shift_id=s.id), '[]'::jsonb) AS movements
+    const closures = await env.DB.prepare(`SELECT s.id, s.opening_amount, s.cash_sales, s.card_sales, s.transfer_sales, s.other_sales, s.repair_cash_income, s.repair_card_income, s.repair_transfer_income, s.sales_count, s.units_sold, s.cash_entries, s.cash_outs, s.expected_amount, s.counted_amount, s.difference, s.opened_by_name, s.opened_at, s.closed_by_name, s.closed_at, s.close_observation,
+        COALESCE((SELECT jsonb_agg(jsonb_build_object('id', m.id, 'type', m.type, 'amount', m.amount, 'reason', m.reason, 'actor_name', m.actor_name, 'created_at', m.created_at, 'category', m.category, 'reversal_of', m.reversal_of) ORDER BY m.created_at) FROM pos_cash_movements m WHERE m.shift_id=s.id), '[]'::jsonb) AS movements
       FROM pos_cash_shifts s
       WHERE s.business_id=? AND s.status='closed'
         AND (? = '' OR substr(s.closed_at, 1, 10) >= ?)
@@ -651,7 +667,7 @@ export async function POST(request: Request) {
   }
   if (data.action === 'open-cash') {
     const actor = await current(request); if (!actor || !canUseCash(actor)) return json({ error: 'No tienes permiso para abrir la caja.' }, 403);
-    const openingAmount = Math.round(Number(data.openingAmount)); if (!Number.isFinite(openingAmount) || openingAmount < 0) return json({ error: 'Ingresa un fondo inicial válido.' }, 400);
+    const openingAmount = Number(data.openingAmount); if (data.openingAmount == null || data.openingAmount === '' || !Number.isSafeInteger(openingAmount) || openingAmount < 0 || openingAmount > 2147483647) return json({ error: 'Ingresa un fondo inicial válido.' }, 400);
     const existing = await activeCashShift(actor); if (existing) return json({ shift: existing, alreadyOpen: true });
     try {
       const result = await env.DB.prepare("INSERT INTO pos_cash_shifts (business_id, status, opened_by_user_id, opened_by_name, opening_amount, cash_sales, cash_entries, cash_outs, opened_at) VALUES (?, 'open', ?, ?, ?, 0, 0, 0, ?)").bind(actor.businessId, actor.id, actor.name, openingAmount, now()).run();
@@ -692,7 +708,7 @@ export async function POST(request: Request) {
         if (!clientId || clientId.length > 120 || !Number.isInteger(shiftId) || shiftId < 1) return { error: 'Una venta pendiente no contiene una identificación válida.', status: 400 };
         const previous = await db.prepare('SELECT sale_number FROM pos_synced_sales WHERE business_id=? AND client_id=?').bind(actor.businessId, clientId).first<{ sale_number: string }>();
         if (previous) { synced.push({ clientId, number: previous.sale_number }); continue; }
-        const shift = await db.prepare('SELECT id, status FROM pos_cash_shifts WHERE id=? AND business_id=?').bind(shiftId, actor.businessId).first<any>();
+        const shift = await db.prepare('SELECT id, status FROM pos_cash_shifts WHERE id=? AND business_id=? FOR UPDATE').bind(shiftId, actor.businessId).first<any>();
         if (!shift) return { error: 'No encontramos el turno de caja asociado con una venta pendiente.', status: 409 };
         const items = (Array.isArray(source.items) ? source.items : []).map((item: any) => {
           const originalPrice = Math.max(0, Math.round(Number(item.originalPrice ?? item.price) || 0));
@@ -917,11 +933,15 @@ export async function POST(request: Request) {
     const actor = await current(request); if (!actor || !canUseServices(actor)) return json({ error: 'No tienes permiso para registrar pagos de reparaciones.' }, 403);
     const id = Number(data.orderId), amount = Math.round(Number(data.amount)), method = String(data.paymentMethod || ''), kind = data.kind === 'Saldo' ? 'Saldo' : 'Anticipo';
     if (!Number.isInteger(id) || !Number.isFinite(amount) || amount <= 0 || !['Efectivo','Tarjeta','Transferencia'].includes(method)) return json({ error: 'Completa un pago válido.' }, 400);
-    const order = await env.DB.prepare('SELECT order_number,status FROM pos_service_orders WHERE id=? AND business_id=?').bind(id,actor.businessId).first<any>(); if (!order) return json({ error: 'No encontramos esa orden.' }, 404);
-    const shift = await env.DB.prepare("SELECT id FROM pos_cash_shifts WHERE business_id=? AND status='open' ORDER BY id DESC LIMIT 1").bind(actor.businessId).first<any>(); if (!shift) return json({ error: 'Abre la caja antes de registrar un pago.' }, 409);
-    const column = method === 'Efectivo' ? 'repair_cash_income' : method === 'Tarjeta' ? 'repair_card_income' : 'repair_transfer_income'; const createdAt = now();
-    await env.DB.batch([env.DB.prepare('INSERT INTO pos_service_payments (business_id,order_id,shift_id,kind,payment_method,amount,actor_name,created_at) VALUES (?,?,?,?,?,?,?,?)').bind(actor.businessId,id,shift.id,kind,method,amount,actor.name,createdAt),env.DB.prepare(`UPDATE pos_cash_shifts SET ${column}=${column}+? WHERE id=? AND business_id=? AND status='open'`).bind(amount,shift.id,actor.businessId),env.DB.prepare("INSERT INTO pos_service_order_events (business_id,order_id,event_type,note,actor_name,created_at) VALUES (?,?,'Pago',?,?,?)").bind(actor.businessId,id,`${kind} por ${cop(amount)} mediante ${method}.`,actor.name,createdAt)]);
-    if (actor.role === 'worker') await env.DB.prepare('INSERT INTO pos_notifications (business_id,type,severity,message,actor_name,entity_type,entity_id,details,created_at) VALUES (?,?,?,?,?,?,?,?,?)').bind(actor.businessId,'Pago de reparación','info',`${actor.name} registró un ${kind.toLowerCase()} en ${order.order_number}.`,actor.name,'orden de servicio',order.order_number,JSON.stringify({ tipo:kind,valor:cop(amount),medio:method }),createdAt).run();
+    const failure = await env.DB.transaction(async db => {
+      const order = await db.prepare('SELECT order_number,status FROM pos_service_orders WHERE id=? AND business_id=?').bind(id,actor.businessId).first<any>(); if (!order) return { error: 'No encontramos esa orden.', status: 404 };
+      const shift = await db.prepare("SELECT id FROM pos_cash_shifts WHERE business_id=? AND status='open' ORDER BY id DESC LIMIT 1 FOR UPDATE").bind(actor.businessId).first<any>(); if (!shift) return { error: 'Abre la caja antes de registrar un pago.', status: 409 };
+      const column = method === 'Efectivo' ? 'repair_cash_income' : method === 'Tarjeta' ? 'repair_card_income' : 'repair_transfer_income'; const createdAt = now();
+      await db.batch([db.prepare('INSERT INTO pos_service_payments (business_id,order_id,shift_id,kind,payment_method,amount,actor_name,created_at) VALUES (?,?,?,?,?,?,?,?)').bind(actor.businessId,id,shift.id,kind,method,amount,actor.name,createdAt),db.prepare(`UPDATE pos_cash_shifts SET ${column}=${column}+? WHERE id=? AND business_id=? AND status='open'`).bind(amount,shift.id,actor.businessId),db.prepare("INSERT INTO pos_service_order_events (business_id,order_id,event_type,note,actor_name,created_at) VALUES (?,?,'Pago',?,?,?)").bind(actor.businessId,id,`${kind} por ${cop(amount)} mediante ${method}.`,actor.name,createdAt)]);
+      if (actor.role === 'worker') await db.prepare('INSERT INTO pos_notifications (business_id,type,severity,message,actor_name,entity_type,entity_id,details,created_at) VALUES (?,?,?,?,?,?,?,?,?)').bind(actor.businessId,'Pago de reparación','info',`${actor.name} registró un ${kind.toLowerCase()} en ${order.order_number}.`,actor.name,'orden de servicio',order.order_number,JSON.stringify({ tipo:kind,valor:cop(amount),medio:method }),createdAt).run();
+      return null;
+    });
+    if (failure) return json({ error: failure.error }, failure.status);
     return json({ ok: true, cashShift: await activeCashShift(actor) });
   }
   if (data.action === 'create-service-refund') {
@@ -942,7 +962,7 @@ export async function POST(request: Request) {
         db.prepare("INSERT INTO pos_service_order_events (order_id,event_type,from_status,to_status,note,actor_name,created_at) VALUES (?,'Devolución',?,?,?, ?,?)").bind(order.id,order.status,data.markNoRepair === false ? order.status : 'Sin reparación',`Devolución de ${cop(amount)} por ${method}. Motivo: ${reason}`,actor.name,createdAt),
       ];
       if (data.markNoRepair !== false && order.status !== 'Entregado') statements.push(db.prepare("UPDATE pos_service_orders SET status='Sin reparación',commission_status='not_applicable',commission_amount=0,updated_at=? WHERE id=?").bind(createdAt,order.id));
-      if (shift) statements.push(db.prepare("INSERT INTO pos_cash_movements (shift_id,type,amount,reason,actor_name,created_at) VALUES (?,'out',?,?,?,?)").bind(shift.id,amount,`Devolución orden ${order.order_number} · ${reason}`,actor.name,createdAt),db.prepare('UPDATE pos_cash_shifts SET cash_outs=cash_outs+? WHERE id=?').bind(amount,shift.id));
+      if (shift) statements.push(db.prepare("INSERT INTO pos_cash_movements (business_id,shift_id,type,amount,reason,actor_name,created_at) VALUES (?,?,'out',?,?,?,?)").bind(actor.businessId,shift.id,amount,`Devolución orden ${order.order_number} · ${reason}`,actor.name,createdAt),db.prepare('UPDATE pos_cash_shifts SET cash_outs=cash_outs+? WHERE id=?').bind(amount,shift.id));
       statements.push(db.prepare("INSERT INTO pos_notifications (business_id,type,severity,message,actor_name,entity_type,entity_id,details,created_at) VALUES (?,?,?,?,?,?,?,?,?)").bind(actor.businessId,'Devolución registrada','warning',`${actor.name} registró una devolución de ${cop(amount)} en la orden ${order.order_number}.`,actor.name,'devolución de reparación',order.order_number,JSON.stringify({ motivo: reason, medio: method, valor: cop(amount), orden: order.order_number }),createdAt));
       await db.batch(statements);
       return { record: { id: insert?.id, return_type: 'service_refund', source_number: order.order_number, amount, payment_method: method, reason, actor_name: actor.name, created_at: createdAt }, shift: shift?.id || null };
@@ -971,7 +991,7 @@ export async function POST(request: Request) {
       const updatedProducts = restock ? products.map((product: any) => { const item = items.find((line: any) => String(line.id) === String(product.id)); return item ? { ...product, stock: Number(product.stock || 0) + item.qty } : product; }) : products;
       const insert = await db.prepare("INSERT INTO pos_returns (business_id,return_type,source_type,source_id,source_number,amount,payment_method,reason,restock,items,actor_name,shift_id,created_at) VALUES (?,'sale_return','sale',?,?,?,?,?,?,?,?,?,?) RETURNING id").bind(actor.businessId,number,number,amount,method,reason,restock ? 1 : 0,JSON.stringify(items.map(({max,...item}: any) => item)),actor.name,shift?.id || null,createdAt).first<any>();
       await db.prepare('UPDATE pos_business_state SET products=?,updated_at=? WHERE business_id=?').bind(JSON.stringify(updatedProducts),createdAt,actor.businessId).run();
-      if (shift) await db.batch([db.prepare("INSERT INTO pos_cash_movements (shift_id,type,amount,reason,actor_name,created_at) VALUES (?,'out',?,?,?,?)").bind(shift.id,amount,`Devolución venta ${number} · ${reason}`,actor.name,createdAt),db.prepare('UPDATE pos_cash_shifts SET cash_outs=cash_outs+? WHERE id=?').bind(amount,shift.id)]);
+      if (shift) await db.batch([db.prepare("INSERT INTO pos_cash_movements (business_id,shift_id,type,amount,reason,actor_name,created_at) VALUES (?,?,'out',?,?,?,?)").bind(actor.businessId,shift.id,amount,`Devolución venta ${number} · ${reason}`,actor.name,createdAt),db.prepare('UPDATE pos_cash_shifts SET cash_outs=cash_outs+? WHERE id=?').bind(amount,shift.id)]);
       await db.prepare("INSERT INTO pos_notifications (business_id,type,severity,message,actor_name,entity_type,entity_id,details,created_at) VALUES (?,?,?,?,?,?,?,?,?)").bind(actor.businessId,'Devolución registrada','warning',`${actor.name} registró una devolución de ${cop(amount)} en la venta ${number}.`,actor.name,'devolución de mercancía',number,JSON.stringify({ motivo: reason, medio: method, valor: cop(amount), venta: number }),createdAt).run();
       return { record: { id: insert?.id, return_type: 'sale_return', source_number: number, amount, payment_method: method, reason, restock: restock ? 1 : 0, items, actor_name: actor.name, created_at: createdAt }, businessState: { products: updatedProducts, sales, categories: JSON.parse(state?.categories || '[]'), receiptSettings: receiptSettings(JSON.parse(state?.receipt_settings || '{}')), updatedAt: createdAt } };
     });
@@ -1007,39 +1027,63 @@ export async function POST(request: Request) {
   if (data.action === 'restore-backup') {
     return json({ error: 'La restauración global desde el POS está deshabilitada.' }, 410);
   }
-  if (data.action === 'record-cash-movement') {
-    const actor = await current(request); if (!actor || !canUseCash(actor)) return json({ error: 'No tienes permiso para registrar movimientos manuales.' }, 403);
-    const type = data.type === 'out' ? 'out' : data.type === 'in' ? 'in' : ''; const amount = Math.round(Number(data.amount)); const reason = String(data.reason || '').trim();
-    if (!type || !Number.isFinite(amount) || amount <= 0 || !reason) return json({ error: 'Completa el tipo, monto y motivo del movimiento.' }, 400);
-    const shift = await env.DB.prepare("SELECT id FROM pos_cash_shifts WHERE business_id=? AND status='open' ORDER BY id DESC LIMIT 1").bind(actor.businessId).first<any>(); if (!shift) return json({ error: 'La caja está cerrada.' }, 409);
-    const totalColumn = type === 'in' ? 'cash_entries' : 'cash_outs';
-    const createdAt = now();
-    const statements = [env.DB.prepare('INSERT INTO pos_cash_movements (business_id,shift_id, type, amount, reason, actor_name, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(actor.businessId,shift.id, type, amount, reason, actor.name, createdAt), env.DB.prepare(`UPDATE pos_cash_shifts SET ${totalColumn}=${totalColumn}+? WHERE business_id=? AND id=? AND status='open'`).bind(amount, actor.businessId,shift.id)];
-    if (actor.role === 'worker') statements.push(env.DB.prepare('INSERT INTO pos_notifications (business_id,type, severity, message, actor_name, entity_type, entity_id, details, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').bind(actor.businessId,'Movimiento de caja', 'critical', `${actor.name} registró una ${type === 'in' ? 'entrada' : 'salida'} de caja.`, actor.name, 'movimiento de caja', String(shift.id), JSON.stringify({ tipo: type === 'in' ? 'Entrada' : 'Salida', monto: cop(amount), motivo: reason }), createdAt));
-    await env.DB.batch(statements);
+  if (data.action === 'record-cash-movement' || data.action === 'reverse-cash-movement') {
+    const actor = await current(request);
+    const reversal = data.action === 'reverse-cash-movement';
+    if (!actor || !canUseCash(actor) || (reversal && actor.role !== 'owner')) return json({ error: 'No tienes permiso para realizar este movimiento.' }, 403);
+    const requestId = String(data.requestId || '').trim();
+    const reason = String(data.reason || '').trim();
+    const requestedType = data.type === 'in' || data.type === 'out' ? data.type as 'in' | 'out' : null;
+    const category = String(data.category || '');
+    const requestedAmount = Number(data.amount);
+    if (!requestId || requestId.length > 120 || reason.length > 240 || (reversal && !reason)) return json({ error: 'Verifica la identificación y el motivo del movimiento.' }, 400);
+    if (!reversal && (!requestedType || !Number.isSafeInteger(requestedAmount) || requestedAmount <= 0 || requestedAmount > 2147483647 || !cashCategories[requestedType].some(item => item === category) || (category === 'Otro' && !reason))) return json({ error: 'Selecciona una categoría e ingresa un importe válido. Describe el motivo si eliges Otro.' }, 400);
+    const result = await env.DB.transaction(async db => {
+      const shift = await db.prepare("SELECT * FROM pos_cash_shifts WHERE business_id=? AND status='open' ORDER BY id DESC LIMIT 1 FOR UPDATE").bind(actor.businessId).first<any>();
+      const previous = await db.prepare('SELECT id FROM pos_cash_movements WHERE business_id=? AND request_id=?').bind(actor.businessId,requestId).first();
+      if (previous) return null;
+      if (!shift || Number(data.shiftId) !== Number(shift.id)) return { status: 409, error: 'Este turno ya no está abierto.' };
+      const original = reversal ? await db.prepare('SELECT * FROM pos_cash_movements WHERE business_id=? AND shift_id=? AND id=? AND request_id IS NOT NULL AND reversal_of IS NULL').bind(actor.businessId,shift.id,Number(data.movementId) || 0).first<any>() : null;
+      if (reversal && !original) return { status: 404, error: 'No encontramos un movimiento manual de este turno para revertir.' };
+      if (original && await db.prepare('SELECT id FROM pos_cash_movements WHERE business_id=? AND reversal_of=?').bind(actor.businessId,original.id).first()) return { status: 409, error: 'El movimiento ya fue revertido.' };
+      const type = original ? (original.type === 'in' ? 'out' : 'in') : requestedType;
+      const amount = original ? Number(original.amount) : requestedAmount;
+      if (type === 'out' && amount > expectedCash(shift)) return { status: 409, error: 'No hay efectivo disponible para registrar esa salida.' };
+      const column = type === 'in' ? 'cash_entries' : 'cash_outs';
+      const createdAt = now();
+      const detail = reason || category;
+      const movement = await db.prepare('INSERT INTO pos_cash_movements (business_id,shift_id,type,amount,reason,actor_name,created_at,category,request_id,reversal_of) VALUES (?,?,?,?,?,?,?,?,?,?)').bind(actor.businessId,shift.id,type,amount,detail,actor.name,createdAt,reversal ? 'Reversión' : category,requestId,original?.id ?? null).run();
+      await db.prepare(`UPDATE pos_cash_shifts SET ${column}=${column}+? WHERE business_id=? AND id=?`).bind(amount,actor.businessId,shift.id).run();
+      if (actor.role === 'worker' || reversal) await db.prepare('INSERT INTO pos_notifications (business_id,type,severity,message,actor_name,entity_type,entity_id,details,created_at) VALUES (?,?,?,?,?,?,?,?,?)').bind(actor.businessId,'Movimiento de caja','info',`${actor.name} registró un movimiento de caja.`,actor.name,'movimiento de caja',String(movement.meta.last_row_id),JSON.stringify({ tipo: type, monto: cop(amount), motivo: detail, original: original?.id }),createdAt).run();
+      return null;
+    });
+    if (result) return json({ error: result.error }, result.status);
     return json({ shift: await activeCashShift(actor) });
   }
   if (data.action === 'close-cash') {
-    const actor = await current(request); if (!actor || !canUseCash(actor)) return json({ error: 'No tienes permiso para cerrar la caja.' }, 403);
-    const countedAmount = Math.round(Number(data.countedAmount)); if (!Number.isFinite(countedAmount) || countedAmount < 0) return json({ error: 'Ingresa un conteo válido.' }, 400);
-    const shift = await env.DB.prepare("SELECT * FROM pos_cash_shifts WHERE business_id=? AND status='open' ORDER BY id DESC LIMIT 1").bind(actor.businessId).first<any>(); if (!shift) return json({ error: 'La caja ya está cerrada.' }, 409);
-    if (actor.role !== 'owner' && Number(shift.opened_by_user_id) !== Number(actor.id)) return json({ error: 'Solo quien abrió este turno o el propietario puede cerrarlo.' }, 403);
-    const expected = Number(shift.opening_amount) + Number(shift.cash_sales) + Number(shift.repair_cash_income || 0) + Number(shift.cash_entries) - Number(shift.cash_outs); const difference = countedAmount - expected; const closedAt = now();
-    const business = await env.DB.prepare('SELECT sales FROM pos_business_state WHERE business_id=?').bind(actor.businessId).first<{ sales: string }>();
-    const shiftSales = (business ? JSON.parse(business.sales || '[]') : []).filter((sale: any) => { const moment = new Date(sale?.createdAt || sale?.date || 0).getTime(); return Number.isFinite(moment) && moment >= new Date(shift.opened_at).getTime() && moment <= new Date(closedAt).getTime(); });
-    const paymentTotal = (method: string) => shiftSales.reduce((sum: number, sale: any) => {
-      const breakdown = sale?.paymentBreakdown;
-      if (breakdown && typeof breakdown === 'object') return sum + Number(breakdown[method] || 0);
-      return String(sale.payment || '').toLocaleLowerCase('es') === method.toLocaleLowerCase('es') ? sum + Number(sale.total || 0) : sum;
-    }, 0);
-    const cardSales = paymentTotal('Tarjeta'), transferSales = paymentTotal('Transferencia');
-    const otherSales = shiftSales.filter((sale: any) => !sale?.paymentBreakdown && !['efectivo', 'tarjeta', 'transferencia'].includes(String(sale.payment || '').toLocaleLowerCase('es'))).reduce((sum: number, sale: any) => sum + Number(sale.total || 0), 0);
-    const salesCount = shiftSales.length, unitsSold = shiftSales.reduce((sum: number, sale: any) => sum + (Array.isArray(sale.items) ? sale.items.reduce((items: number, item: any) => items + Number(item.qty || 0), 0) : 0), 0);
-    const movements = await env.DB.prepare('SELECT id, type, amount, reason, actor_name, created_at FROM pos_cash_movements WHERE shift_id=? ORDER BY created_at').bind(shift.id).all<any>();
-    const updates = [env.DB.prepare("UPDATE pos_cash_shifts SET status='closed', closed_by_user_id=?, closed_by_name=?, counted_amount=?, expected_amount=?, difference=?, card_sales=?, transfer_sales=?, other_sales=?, sales_count=?, units_sold=?, closed_at=? WHERE id=? AND status='open'").bind(actor.id, actor.name, countedAmount, expected, difference, cardSales, transferSales, otherSales, salesCount, unitsSold, closedAt, shift.id)];
-    updates.push(env.DB.prepare('INSERT INTO pos_notifications (business_id,type, severity, message, actor_name, entity_type, entity_id, details, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').bind(actor.businessId,'Cierre de caja', difference === 0 ? 'info' : 'critical', `${actor.name} cerró la caja y registró el conteo del turno.`, actor.name, 'turno de caja', String(shift.id), JSON.stringify({ efectivo_contado: cop(countedAmount), efectivo_esperado: cop(expected), diferencia: cop(difference) }), closedAt));
-    await env.DB.batch(updates);
-    return json({ summary: canSeeCashTotals(actor) ? { actual: countedAmount, expected, diff: difference } : { recorded: true }, receipt: { id: Number(shift.id), opened_by_name: shift.opened_by_name, opened_at: shift.opened_at, closed_by_name: actor.name, closed_at: closedAt, opening_amount: Number(shift.opening_amount), cash_sales: Number(shift.cash_sales), card_sales: cardSales, transfer_sales: transferSales, other_sales: otherSales, repair_cash_income: Number(shift.repair_cash_income||0), repair_card_income: Number(shift.repair_card_income||0), repair_transfer_income: Number(shift.repair_transfer_income||0), sales_count: salesCount, units_sold: unitsSold, cash_entries: Number(shift.cash_entries), cash_outs: Number(shift.cash_outs), expected_amount: expected, counted_amount: countedAmount, difference, movements: movements.results || [] }, cashShift: null });
+    const actor = await current(request);
+    if (!actor || !canUseCash(actor)) return json({ error: 'No tienes permiso para cerrar la caja.' }, 403);
+    const countedAmount = Number(data.countedAmount);
+    const observation = String(data.observation || '').trim();
+    if (data.countedAmount == null || data.countedAmount === '' || !Number.isSafeInteger(countedAmount) || countedAmount < 0 || countedAmount > 2147483647 || observation.length > 500) return json({ error: 'Ingresa un conteo válido y una observación de hasta 500 caracteres.' }, 400);
+    const visible = await canViewShift(actor);
+    const result = await env.DB.transaction(async db => {
+      const shift = await db.prepare("SELECT * FROM pos_cash_shifts WHERE business_id=? AND status='open' ORDER BY id DESC LIMIT 1 FOR UPDATE").bind(actor.businessId).first<any>();
+      if (!shift || Number(data.shiftId) !== Number(shift.id)) return { status: 409, error: 'Este turno ya no está abierto.' } as const;
+      if (actor.role !== 'owner' && Number(shift.opened_by_user_id) !== Number(actor.id)) return { status: 403, error: 'Solo quien abrió este turno o el propietario puede cerrarlo.' } as const;
+      const expected = expectedCash(shift), difference = countedAmount - expected, closedAt = now();
+      if ((!visible || difference !== 0) && !observation) return { status: 400, error: 'Ingresa una observación para cerrar el turno.' } as const;
+      const movements = visible ? await db.prepare('SELECT id,type,amount,reason,actor_name,created_at,category,reversal_of FROM pos_cash_movements WHERE shift_id=? ORDER BY created_at,id').bind(shift.id).all<any>() : null;
+      await db.prepare("UPDATE pos_cash_shifts SET status='closed',closed_by_user_id=?,closed_by_name=?,counted_amount=?,expected_amount=?,difference=?,closed_at=?,close_observation=? WHERE business_id=? AND id=?").bind(actor.id,actor.name,countedAmount,expected,difference,closedAt,observation,actor.businessId,shift.id).run();
+      await db.prepare('INSERT INTO pos_notifications (business_id,type,severity,message,actor_name,entity_type,entity_id,details,created_at) VALUES (?,?,?,?,?,?,?,?,?)').bind(actor.businessId,'Cierre de caja',difference === 0 ? 'info' : 'critical',`${actor.name} cerró el turno.`,actor.name,'turno de caja',String(shift.id),JSON.stringify({ efectivo_contado: cop(countedAmount), efectivo_esperado: cop(expected), diferencia: cop(difference), observacion: observation }),closedAt).run();
+      return {
+        summary: visible ? { actual: countedAmount, expected, diff: difference } : { recorded: true },
+        receipt: visible ? { ...shift, counted_amount: countedAmount, expected_amount: expected, difference, closed_at: closedAt, closed_by_name: actor.name, close_observation: observation, movements: movements?.results || [] } : null,
+        cashShift: null,
+      };
+    });
+    if ('error' in result) return json({ error: result.error }, result.status);
+    return json(result);
   }
   if (data.action === 'create-worker') {
     const owner = await current(request); if (!owner || owner.role !== 'owner') return json({ error: 'Solo el propietario puede crear usuarios.' }, 403);

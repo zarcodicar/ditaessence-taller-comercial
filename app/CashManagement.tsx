@@ -1,15 +1,16 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowDownCircle, ArrowUpCircle, Banknote, ClipboardCheck, History, LockKeyhole, PlusCircle, Printer, RefreshCw, UserRound, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { Switch } from '@/components/ui/switch';
+import { cashCategories, cashDenominations } from './cash-settings';
 import { DateRangePicker } from './DateRangePicker';
 
 const money = new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP', maximumFractionDigits: 0 });
-type CashSummary = { actual?: number; expected?: number; diff?: number; recorded?: boolean };
-type CashMovement = { id: number; type: 'in' | 'out'; amount: number; reason: string; actor_name: string; created_at: string };
-type Closure = { id: number; opening_amount: number; cash_sales: number; card_sales?: number; transfer_sales?: number; other_sales?: number; repair_cash_income?: number; repair_card_income?: number; repair_transfer_income?: number; sales_count?: number; units_sold?: number; cash_entries: number; cash_outs: number; expected_amount: number; counted_amount: number; difference: number; opened_by_name: string; opened_at: string; closed_by_name: string; closed_at: string; movements?: CashMovement[] | string };
-type Props = { shift: any; canSeeFinancials?: boolean; canManageCash?: boolean; canRecordMovements?: boolean; onShiftChange: (shift: any) => void; onNotice?: (message: string) => void };
+type CashMovement = { id: number; type: 'in' | 'out'; amount: number; reason: string; actor_name: string; created_at: string; category?: string; reversal_of?: number; reversible?: boolean };
+type Closure = { id: number; opening_amount: number; cash_sales: number; card_sales?: number; transfer_sales?: number; other_sales?: number; repair_cash_income?: number; repair_card_income?: number; repair_transfer_income?: number; sales_count?: number; units_sold?: number; cash_entries: number; cash_outs: number; expected_amount: number; counted_amount: number; difference: number; opened_by_name: string; opened_at: string; closed_by_name: string; closed_at: string; close_observation?: string; movements?: CashMovement[] | string };
+type Props = { shift: any; paper?: '58mm' | '80mm' | 'A4'; canSeeFinancials?: boolean; canManageCash?: boolean; canRecordMovements?: boolean; onShiftChange: (shift: any) => void; onNotice?: (message: string) => void };
 
 export function CashManagement(props: Props) {
   const [from, setFrom] = useState(''); const [to, setTo] = useState(''); const [closures, setClosures] = useState<Closure[]>([]); const [loading, setLoading] = useState(false); const [historyError, setHistoryError] = useState('');
@@ -24,29 +25,172 @@ export function CashManagement(props: Props) {
     } catch (error: any) { setHistoryError(error.message || 'No fue posible cargar los cierres.'); } finally { setLoading(false); }
   }, [from, props.canManageCash, to]);
   useEffect(() => { void loadClosures(); }, [loadClosures]);
-  return <section className="cash-module"><CashOperations {...props} onClosed={loadClosures} />{props.canManageCash && <CashClosuresHistory from={from} to={to} onFromChange={setFrom} onToChange={setTo} closures={closures} loading={loading} error={historyError} onRefresh={loadClosures} />}</section>;
+  return <section className="cash-module"><CashOperations {...props} onClosed={loadClosures} />{props.canManageCash && <CashClosuresHistory paper={props.paper} from={from} to={to} onFromChange={setFrom} onToChange={setTo} closures={closures} loading={loading} error={historyError} onRefresh={loadClosures} />}</section>;
 }
 
-function CashOperations({ shift, canSeeFinancials = true, canManageCash = false, canRecordMovements = false, onShiftChange, onNotice, onClosed }: Props & { onClosed: () => Promise<void> }) {
-  const [opening, setOpening] = useState(''); const [amount, setAmount] = useState(''); const [reason, setReason] = useState(''); const [type, setType] = useState<'in' | 'out'>('in'); const [actual, setActual] = useState(''); const [closed, setClosed] = useState<CashSummary | null>(null); const [receipt, setReceipt] = useState<Closure | null>(null); const [showReceipt, setShowReceipt] = useState(false); const [error, setError] = useState(''); const [busy, setBusy] = useState(false);
-  const initial = Number(shift?.opening_amount) || 0, sales = Number(shift?.cash_sales) || 0, repairs = Number(shift?.repair_cash_income) || 0, entries = Number(shift?.cash_entries) || 0, outs = Number(shift?.cash_outs) || 0, expected = initial + sales + repairs + entries - outs; const moves = shift?.movements || [];
-  const send = async (action: string, payload: any = {}) => { setBusy(true); setError(''); try { const response = await fetch('/api/auth', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, ...payload }) }); const data = await response.json(); if (!response.ok) throw new Error(data.error); return data; } catch (reason: any) { const message = reason.message || 'No fue posible actualizar la caja.'; setError(message); onNotice?.(message); return null; } finally { setBusy(false); } };
-  const openCash = async () => { if (opening === '') return; const data = await send('open-cash', { openingAmount: Number(opening) }); if (!data) return; setClosed(null); onShiftChange(data.shift); onNotice?.(data.alreadyOpen ? 'Ya había una caja abierta. Mostramos el turno activo.' : `Caja abierta por ${money.format(Number(opening) || 0)}.`); };
-  const record = async () => { if (!amount || !reason.trim()) return; const data = await send('record-cash-movement', { type, amount: Number(amount), reason: reason.trim() }); if (!data) return; onShiftChange(data.shift); setAmount(''); setReason(''); onNotice?.('Movimiento de caja registrado.'); };
-  const close = async () => { if (actual === '') return; const counted = Number(actual) || 0; if (!window.confirm(`¿Confirmas el cierre de caja con ${money.format(counted)} en efectivo contado?`)) return; const data = await send('close-cash', { countedAmount: counted }); if (!data) return; setClosed(data.summary); setReceipt(data.receipt || null); setShowReceipt(Boolean(data.receipt)); onShiftChange(null); setActual(''); await onClosed(); onNotice?.('Caja cerrada. El comprobante quedó listo para imprimir.'); };
-  const openedAt = shift?.opened_at ? new Date(shift.opened_at).toLocaleString('es-CO', { dateStyle: 'medium', timeStyle: 'short' }) : '';
-  if (closed) return <section className="cash-center"><div className="cash-closed"><LockKeyhole /><h2>Caja cerrada</h2><p>{canSeeFinancials ? 'Resumen del turno finalizado.' : 'El conteo quedó registrado para revisión del propietario.'}</p>{canSeeFinancials && closed.expected !== undefined ? <><div><span>Efectivo esperado</span><b>{money.format(closed.expected)}</b></div><div><span>Efectivo contado</span><b>{money.format(closed.actual || 0)}</b></div><div className={closed.diff === 0 ? 'balanced' : 'difference'}><span>Diferencia</span><b>{money.format(closed.diff || 0)}</b></div></> : <div><span>Conteo del turno</span><b>Registrado</b></div>}{receipt && <Button onClick={() => setShowReceipt(true)} className="cash-print-button"><Printer />Imprimir comprobante de cierre</Button>}<Button onClick={() => { setClosed(null); setReceipt(null); setShowReceipt(false); setOpening(''); setActual(''); }}>Abrir nuevo turno</Button></div>{receipt && showReceipt && <CashCloseReceipt receipt={receipt} onClose={() => setShowReceipt(false)} />}</section>;
-  if (!shift) return <section className="cash-center"><form className="cash-open" onSubmit={event => { event.preventDefault(); void openCash(); }}><Banknote /><h2>Apertura de caja</h2><p>No hay una caja abierta en la sucursal. Registra el fondo inicial para comenzar el turno.</p><label>Fondo inicial<input type="number" min="0" value={opening} onChange={event => setOpening(event.target.value)} placeholder="0" autoFocus /></label>{error && <p className="cash-error" role="alert">{error}</p>}<Button type="submit" disabled={opening === '' || busy}><PlusCircle />{busy ? 'Abriendo…' : 'Abrir caja'}</Button></form></section>;
-  if (!canSeeFinancials) return <section className="cash-view"><div className="cash-heading"><div><h2>Caja principal · Turno abierto</h2><p>Abierta por {shift.opened_by_name}{openedAt ? ` · ${openedAt}` : ''}</p></div><Button variant="destructive" onClick={() => document.getElementById('worker-cash-close')?.scrollIntoView({ behavior: 'smooth' })}><LockKeyhole />Cerrar mi turno</Button></div><section className="cash-worker-card"><LockKeyhole /><div><h3>Conteo ciego protegido</h3><p>El turno es compartido en la sucursal. Puedes vender, registrar una entrada o salida y cerrar tu turno; los saldos los revisa el propietario.</p></div></section>{canRecordMovements && <section className="cash-panel"><h3>Registrar movimiento</h3><p className="cash-muted">Cada entrada o salida quedará notificada al administrador.</p><div className="cash-types"><button className={type === 'in' ? 'active' : ''} onClick={() => setType('in')}><ArrowUpCircle />Entrada</button><button className={type === 'out' ? 'active' : ''} onClick={() => setType('out')}><ArrowDownCircle />Salida</button></div><label>Monto<input type="number" min="0" value={amount} onChange={event => setAmount(event.target.value)} placeholder="0" /></label><label>Motivo<input value={reason} onChange={event => setReason(event.target.value)} placeholder="Ej. compra de empaques" /></label><Button disabled={busy} onClick={() => void record()}>Registrar movimiento</Button></section>}<section className="cash-close-panel cash-worker-close" id="worker-cash-close"><h3>Cierre de turno</h3><p>Cuenta todo el efectivo que queda en la caja e ingresa el total.</p><label>Efectivo contado<input type="number" min="0" value={actual} onChange={event => setActual(event.target.value)} placeholder="$ 0" /></label>{error && <p className="cash-error">{error}</p>}<div><span>El resultado se enviará al propietario.</span><Button disabled={actual === '' || busy} onClick={() => void close()}><ClipboardCheck />{busy ? 'Cerrando…' : 'Confirmar cierre'}</Button></div></section></section>;
-  return <section className="cash-view"><div className="cash-heading"><div><h2>Caja principal · Turno abierto</h2><p>Abierta por {shift.opened_by_name}{openedAt ? ` · ${openedAt}` : ''}</p></div><Button variant="destructive" onClick={() => document.getElementById('cash-close')?.scrollIntoView({ behavior: 'smooth' })}><LockKeyhole />{canManageCash ? 'Cerrar caja' : 'Cerrar mi turno'}</Button></div><div className="cash-metrics"><Card label="Fondo inicial" value={money.format(initial)} icon={<Banknote />} /><Card label="Ventas en efectivo" value={money.format(sales)} icon={<ArrowUpCircle />} /><Card label="Entradas / Salidas" value={`${money.format(entries)} / ${money.format(outs)}`} icon={<ClipboardCheck />} /><Card label="Efectivo esperado" value={money.format(expected)} icon={<Banknote />} /></div><div className={`cash-grid ${canManageCash ? '' : 'cash-grid-single'}`}>{canManageCash && <section className="cash-panel"><h3>Registrar movimiento</h3><div className="cash-types"><button className={type === 'in' ? 'active' : ''} onClick={() => setType('in')}><ArrowUpCircle />Entrada</button><button className={type === 'out' ? 'active' : ''} onClick={() => setType('out')}><ArrowDownCircle />Salida</button></div><label>Monto<input type="number" min="0" value={amount} onChange={event => setAmount(event.target.value)} placeholder="0" /></label><label>Motivo<input value={reason} onChange={event => setReason(event.target.value)} placeholder="Ej. compra de empaques" /></label><Button disabled={busy} onClick={() => void record()}>Registrar movimiento</Button></section>}<section className="cash-panel"><h3>Movimientos del turno</h3>{moves.length ? moves.map((move: any) => <div className="cash-move" key={move.id}><span className={move.type}>{move.type === 'in' ? 'Entrada' : 'Salida'}</span><div><b>{move.reason}</b><small>{move.actor_name} · {new Date(move.created_at).toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit' })}</small></div><strong>{move.type === 'in' ? '+' : '−'} {money.format(move.amount)}</strong></div>) : <p className="cash-muted">Aún no hay movimientos adicionales.</p>}</section></div><section className="cash-close-panel" id="cash-close"><h3>Cierre de caja</h3><p>Cuenta el efectivo físico de la caja. El sistema comparará el valor real con el esperado.</p><label>Efectivo contado al cierre<input type="number" min="0" value={actual} onChange={event => setActual(event.target.value)} placeholder={money.format(expected)} /></label>{error && <p className="cash-error">{error}</p>}<div><span>Esperado: <b>{money.format(expected)}</b></span><Button disabled={actual === '' || busy} onClick={() => void close()}><ClipboardCheck />{busy ? 'Cerrando…' : 'Confirmar cierre'}</Button></div></section></section>;
-}
-
-function CashClosuresHistory({ from, to, onFromChange, onToChange, closures, loading, error, onRefresh }: { from: string; to: string; onFromChange: (value: string) => void; onToChange: (value: string) => void; closures: Closure[]; loading: boolean; error: string; onRefresh: () => Promise<void> }) {
+function CashOperations({ shift, paper, canSeeFinancials, canManageCash, canRecordMovements, onShiftChange, onNotice, onClosed }: Props & { onClosed: () => Promise<void> }) {
+  const [opening, setOpening] = useState('');
+  const [amount, setAmount] = useState('');
+  const [type, setType] = useState<'in' | 'out'>('in');
+  const [category, setCategory] = useState('');
+  const [reason, setReason] = useState('');
+  const [actual, setActual] = useState('');
+  const [observation, setObservation] = useState('');
+  const [count, setCount] = useState<Record<number, number>>({});
+  const [useCounter, setUseCounter] = useState(false);
+  const [reversal, setReversal] = useState<number | null>(null);
+  const [reversalReason, setReversalReason] = useState('');
   const [receipt, setReceipt] = useState<Closure | null>(null);
-  return <section className="cash-history"><header><div><span><History /> Historial de cierres</span><h2>Cierres de caja</h2><p>Consulta y vuelve a imprimir cada cierre por fecha, responsable y diferencia de efectivo.</p></div><Button variant="outline" onClick={() => void onRefresh()} disabled={loading}><RefreshCw className={loading ? 'spin' : ''} />Actualizar</Button></header><div className="cash-history-filters"><DateRangePicker from={from} to={to} onFromChange={onFromChange} onToChange={onToChange} /><span>{loading ? 'Cargando cierres…' : `${closures.length} cierre${closures.length === 1 ? '' : 's'} encontrado${closures.length === 1 ? '' : 's'}`}</span></div>{error && <p className="cash-error">{error}</p>}{!loading && !error && (closures.length ? <div className="cash-history-list">{closures.map(closure => { const difference = Number(closure.difference || 0); return <article key={closure.id} className="cash-history-row"><div className="cash-history-person"><UserRound /><div><b>Turno #{closure.id} · {closure.closed_by_name || 'Sin responsable'}</b><small>Cerró {new Date(closure.closed_at).toLocaleString('es-CO', { dateStyle: 'medium', timeStyle: 'short' })}</small></div></div><div><small>Fondo / ventas</small><b>{money.format(Number(closure.opening_amount || 0))} / {money.format(Number(closure.cash_sales || 0))}</b></div><div><small>Esperado / contado</small><b>{money.format(Number(closure.expected_amount || 0))} / {money.format(Number(closure.counted_amount || 0))}</b></div><div className={difference === 0 ? 'cash-history-balanced' : 'cash-history-difference'}><small>Diferencia</small><b>{money.format(difference)}</b></div><Button className="cash-history-print" variant="outline" onClick={() => setReceipt(closure)}><Printer />Imprimir</Button></article>; })}</div> : <p className="cash-history-empty">No hay cierres registrados para este rango de fechas.</p>)}{receipt && <CashCloseReceipt receipt={receipt} onClose={() => setReceipt(null)} />}</section>;
+  const [finished, setFinished] = useState(false);
+  const [showReceipt, setShowReceipt] = useState(false);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const inFlight = useRef(false);
+  const attempt = useRef<{ key: string; id: string } | null>(null);
+  const moneyInput = (value: string) => value ? Number(value).toLocaleString('es-CO') : '';
+  const digits = (value: string) => value.replace(/\D/g, '').slice(0, 10);
+  const initial = Number(shift?.opening_amount || 0);
+  const cash = Number(shift?.cash_sales || 0);
+  const card = Number(shift?.card_sales || 0);
+  const transfer = Number(shift?.transfer_sales || 0);
+  const repairs = Number(shift?.repair_cash_income || 0);
+  const entries = Number(shift?.cash_entries || 0);
+  const outs = Number(shift?.cash_outs || 0);
+  const expected = initial + cash + repairs + entries - outs;
+  const moves: CashMovement[] = shift?.movements || [];
+  const counted = useCounter ? cashDenominations.reduce((sum, value) => sum + value * (count[value] || 0), 0) : Number(actual);
+  const hasCount = useCounter ? Object.keys(count).length > 0 : actual !== '';
+  const difference = counted - expected;
+  const needsObservation = !canSeeFinancials || difference !== 0;
+
+  async function send(action: string, payload: Record<string, unknown> = {}) {
+    if (inFlight.current) return null;
+    inFlight.current = true;
+    setBusy(true);
+    setError('');
+    try {
+      const response = await fetch('/api/auth', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, ...payload }) });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error);
+      return data;
+    } catch (error) {
+      setError(error instanceof Error ? error.message : 'No fue posible actualizar la caja.');
+      return null;
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
+  }
+
+  async function saveMovement(event: React.FormEvent) {
+    event.preventDefault();
+    const action = reversal === null ? 'record-cash-movement' : 'reverse-cash-movement';
+    const form = reversal === null ? { type, category, amount: Number(amount), reason } : { movementId: reversal, reason: reversalReason };
+    const payload = { ...form, shiftId: shift.id };
+    const key = JSON.stringify([action, payload]);
+    if (attempt.current?.key !== key) attempt.current = { key, id: crypto.randomUUID() };
+    const result = await send(action, { ...payload, requestId: attempt.current.id });
+    if (!result) return;
+    attempt.current = null;
+    onShiftChange(result.shift);
+    setAmount('');
+    setReason('');
+    setReversal(null);
+    setReversalReason('');
+    onNotice?.('Movimiento de caja registrado.');
+  }
+
+  async function close(event: React.FormEvent) {
+    event.preventDefault();
+    if (!hasCount || (needsObservation && !observation.trim()) || inFlight.current) return;
+    if (!window.confirm('¿Confirmas el cierre con ' + money.format(counted) + ' de efectivo contado?')) return;
+    const result = await send('close-cash', { shiftId: shift.id, countedAmount: counted, observation });
+    if (!result) return;
+    setReceipt(result.receipt);
+    setShowReceipt(Boolean(result.receipt));
+    setFinished(true);
+    onShiftChange(null);
+    setActual('');
+    setObservation('');
+    setCount({});
+    setUseCounter(false);
+    await onClosed();
+    onNotice?.('Caja cerrada. El conteo quedó registrado.');
+  }
+
+  const alert = error && <p className="cash-error" role="alert">{error}</p>;
+  if (!shift) return <section className="cash-center">
+    {finished ? <section className="cash-closed"><LockKeyhole /><h2>Caja cerrada</h2><p>El conteo quedó registrado.</p>
+      {receipt && <Button variant="outline" onClick={() => setShowReceipt(true)}><Printer />Ver comprobante</Button>}
+      <Button onClick={() => { setFinished(false); setOpening(''); }}>Abrir nuevo turno</Button>
+      {receipt && showReceipt && <CashCloseReceipt receipt={receipt} paper={paper} onClose={() => setShowReceipt(false)} />}
+    </section> : <form className="cash-open" onSubmit={async event => {
+      event.preventDefault();
+      if (opening === '') return;
+      const result = await send('open-cash', { openingAmount: Number(opening) });
+      if (result) { onShiftChange(result.shift); setOpening(''); }
+    }}>
+      <Banknote /><h2>Apertura de caja</h2><p>Registra el efectivo con el que inicia el turno.</p>
+      <label>Fondo inicial<input inputMode="numeric" value={moneyInput(opening)} onChange={event => setOpening(digits(event.target.value))} placeholder="$ 0" required /></label>
+      {alert}<Button type="submit" disabled={busy || opening === ''}><PlusCircle />Abrir caja</Button>
+    </form>}
+  </section>;
+
+  return <section className="cash-view">
+    <div className="cash-heading"><div><h2>Caja principal · Turno abierto</h2><p>{shift.opened_by_name} · {new Date(shift.opened_at).toLocaleString('es-CO')}</p></div><Button variant="outline" onClick={() => document.getElementById('cash-close')?.scrollIntoView({ block: 'start' })}><LockKeyhole />Ir al cierre</Button></div>
+    {canSeeFinancials ? <>
+      <section className="cash-overview"><h3>Control de efectivo</h3><div className="cash-expected"><Banknote /><div><span>Efectivo esperado</span><strong>{money.format(expected)}</strong></div></div><dl>
+        <dt>Fondo inicial</dt><dd>{money.format(initial)}</dd><dt>Ventas en efectivo</dt><dd>{money.format(cash)}</dd><dt>Reparaciones en efectivo</dt><dd>{money.format(repairs)}</dd>
+        <dt className="cash-positive">Entradas</dt><dd className="cash-positive">+ {money.format(entries)}</dd><dt className="cash-negative">Salidas</dt><dd className="cash-negative">− {money.format(outs)}</dd>
+      </dl></section>
+      <section className="cash-overview"><h3>Ventas del turno</h3><div className="cash-sales-total"><span>Total vendido</span><strong>{money.format(cash + card + transfer + Number(shift.other_sales || 0))}</strong></div>
+        <dl><dt>Efectivo</dt><dd>{money.format(cash)}</dd><dt>Tarjeta</dt><dd>{money.format(card)}</dd><dt>Transferencia</dt><dd>{money.format(transfer)}</dd></dl>
+      </section>
+    </> : <section className="cash-worker-card"><LockKeyhole /><div><h3>Conteo ciego</h3><p>Registra el efectivo contado. El propietario podrá consultar el cuadre.</p></div></section>}
+    {alert}
+    <div className="cash-grid">
+      {canRecordMovements && <form className="cash-panel" onSubmit={saveMovement}>
+        <h3>{reversal === null ? 'Registrar movimiento' : 'Revertir movimiento #' + reversal}</h3>
+        {reversal === null ? <>
+          <div className="cash-types"><button type="button" className={type === 'in' ? 'active' : ''} onClick={() => { setType('in'); setCategory(''); }}><ArrowUpCircle />Entrada</button><button type="button" className={type === 'out' ? 'active' : ''} onClick={() => { setType('out'); setCategory(''); }}><ArrowDownCircle />Salida</button></div>
+          <label>Categoría<select value={category} required onChange={event => setCategory(event.target.value)}><option value="">Selecciona una categoría</option>{cashCategories[type].map(option => <option key={option}>{option}</option>)}</select></label>
+          <label>Monto<input inputMode="numeric" value={moneyInput(amount)} onChange={event => setAmount(digits(event.target.value))} required /></label>
+          <label>Motivo{category !== 'Otro' && ' (opcional)'}<input value={reason} maxLength={240} onChange={event => setReason(event.target.value)} required={category === 'Otro'} /></label>
+        </> : <label>Motivo de la reversión<input value={reversalReason} required maxLength={240} onChange={event => setReversalReason(event.target.value)} /></label>}
+        <Button type="submit" disabled={busy}>{reversal === null ? 'Registrar movimiento' : 'Confirmar reversión'}</Button>
+        {reversal !== null && <Button type="button" variant="outline" onClick={() => setReversal(null)}>Cancelar</Button>}
+      </form>}
+      {canSeeFinancials && <section className="cash-panel"><h3>Movimientos del turno</h3>
+        {moves.length ? moves.map(move => <div className="cash-move" key={move.id}>
+          <span className={move.type}>{move.type === 'in' ? 'Entrada' : 'Salida'}</span><div><b>{move.category && move.category !== move.reason ? move.category + ' · ' : ''}{move.reason}</b>
+          <small>{move.actor_name} · {new Date(move.created_at).toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit' })}{move.reversal_of ? ' · Revierte #' + move.reversal_of : ''}</small></div>
+          <strong>{move.type === 'in' ? '+' : '−'} {money.format(move.amount)}</strong>
+          {canManageCash && move.reversible && !moves.some(other => Number(other.reversal_of) === Number(move.id)) && <Button variant="outline" size="sm" onClick={() => { setReversal(move.id); setReversalReason(''); }}>Revertir</Button>}
+        </div>) : <p className="cash-muted">Aún no hay movimientos adicionales.</p>}
+      </section>}
+    </div>
+    <form className="cash-close-panel" id="cash-close" onSubmit={close}>
+      <h3>Cierre de caja</h3><p>Cuenta el efectivo físico antes de finalizar el turno.</p>
+      <label className="cash-counter-toggle"><Switch checked={useCounter} onCheckedChange={setUseCounter} /> Contar billetes y monedas</label>
+      {useCounter ? <div className="cash-denominations">{cashDenominations.map(value => <label key={value}>{money.format(value)}<input inputMode="numeric" value={count[value] ?? ''} onChange={event => setCount(current => ({ ...current, [value]: Number(digits(event.target.value).slice(0, 5)) }))} placeholder="0" /></label>)}</div> :
+        <label>Efectivo contado<input inputMode="numeric" value={moneyInput(actual)} onChange={event => setActual(digits(event.target.value))} placeholder="$ 0" required /></label>}
+      {hasCount && <p role="status"><b>Contado {money.format(counted)}</b>{canSeeFinancials && <span> · {difference === 0 ? 'Caja cuadrada' : difference > 0 ? 'Sobrante ' + money.format(difference) : 'Faltante ' + money.format(-difference)}</span>}</p>}
+      <label>Observación {needsObservation && '(obligatoria)'}<textarea value={observation} maxLength={500} onChange={event => setObservation(event.target.value)} required={needsObservation} /></label>
+      <Button type="submit" disabled={busy || !hasCount || (needsObservation && !observation.trim())}><ClipboardCheck />Confirmar cierre</Button>
+    </form>
+  </section>;
 }
 
-function CashCloseReceipt({ receipt, onClose }: { receipt: Closure; onClose: () => void }) {
+function CashClosuresHistory({ paper, from, to, onFromChange, onToChange, closures, loading, error, onRefresh }: { paper?: Props['paper']; from: string; to: string; onFromChange: (value: string) => void; onToChange: (value: string) => void; closures: Closure[]; loading: boolean; error: string; onRefresh: () => Promise<void> }) {
+  const [receipt, setReceipt] = useState<Closure | null>(null);
+  const [responsible, setResponsible] = useState('');
+  const [balance, setBalance] = useState('');
+  const names = [...new Set(closures.map(item => item.closed_by_name).filter(Boolean))].sort();
+  const visible = closures.filter(item => (!responsible || item.closed_by_name === responsible) && (!balance || Math.sign(Number(item.difference)) === Number(balance)));
+  return <section className="cash-history"><header><div><span><History /> Historial de cierres</span><h2>Cierres de caja</h2><p>Consulta y vuelve a imprimir cada cierre por fecha, responsable y diferencia de efectivo.</p></div><Button variant="outline" onClick={() => void onRefresh()} disabled={loading}><RefreshCw className={loading ? 'spin' : ''} />Actualizar</Button></header><div className="cash-history-filters"><DateRangePicker from={from} to={to} onFromChange={onFromChange} onToChange={onToChange} /><label>Responsable<select value={responsible} onChange={event => setResponsible(event.target.value)}><option value="">Todos</option>{names.map(name => <option key={name}>{name}</option>)}</select></label><label>Cuadre<select value={balance} onChange={event => setBalance(event.target.value)}><option value="">Todos</option><option value="0">Cuadrada</option><option value="1">Sobrante</option><option value="-1">Faltante</option></select></label><span>{loading ? 'Cargando cierres…' : `${visible.length} cierre${visible.length === 1 ? '' : 's'} encontrado${visible.length === 1 ? '' : 's'}`}</span></div>{error && <p className="cash-error">{error}</p>}{!loading && !error && (visible.length ? <div className="cash-history-list">{visible.map(closure => { const difference = Number(closure.difference || 0); return <article key={closure.id} className="cash-history-row"><div className="cash-history-person"><UserRound /><div><b>Turno #{closure.id} · {closure.closed_by_name || 'Sin responsable'}</b><small>Cerró {new Date(closure.closed_at).toLocaleString('es-CO', { dateStyle: 'medium', timeStyle: 'short' })}</small></div></div><div><small>Fondo / ventas</small><b>{money.format(Number(closure.opening_amount || 0))} / {money.format(Number(closure.cash_sales || 0))}</b></div><div><small>Esperado / contado</small><b>{money.format(Number(closure.expected_amount || 0))} / {money.format(Number(closure.counted_amount || 0))}</b></div><div className={difference === 0 ? 'cash-history-balanced' : 'cash-history-difference'}><small>Diferencia</small><b>{money.format(difference)}</b></div><Button className="cash-history-print" variant="outline" onClick={() => setReceipt(closure)}><Printer />Imprimir</Button></article>; })}</div> : <p className="cash-history-empty">No hay cierres registrados para este rango de fechas.</p>)}{receipt && <CashCloseReceipt paper={paper} receipt={receipt} onClose={() => setReceipt(null)} />}</section>;
+}
+
+function CashCloseReceipt({ receipt, paper = '80mm', onClose }: { receipt: Closure; paper?: Props['paper']; onClose: () => void }) {
   let movements: CashMovement[] = [];
   if (Array.isArray(receipt.movements)) movements = receipt.movements;
   else if (typeof receipt.movements === 'string') { try { const parsed = JSON.parse(receipt.movements); if (Array.isArray(parsed)) movements = parsed; } catch { movements = []; } }
@@ -56,7 +200,7 @@ function CashCloseReceipt({ receipt, onClose }: { receipt: Closure; onClose: () 
   const openedAt = new Date(receipt.opened_at).toLocaleString('es-CO', { dateStyle: 'medium', timeStyle: 'short' });
   const closedAt = new Date(receipt.closed_at).toLocaleString('es-CO', { dateStyle: 'medium', timeStyle: 'short' });
   return <div className="cash-close-receipt-backdrop" role="dialog" aria-modal="true" aria-label={`Comprobante de cierre ${receipt.id}`} onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
-    <section className="cash-close-receipt print-receipt">
+    <section className={"cash-close-receipt print-receipt pos-paper-" + paper}>
       <header><div><b>DTC Stage</b><h2>Comprobante de cierre de caja</h2><p>Turno #{receipt.id}</p></div><button className="cash-receipt-close" aria-label="Cerrar comprobante" onClick={onClose}><X /></button></header>
       <div className="cash-receipt-meta"><div><span>Apertura</span><b>{openedAt}</b><small>{receipt.opened_by_name}</small></div><div><span>Cierre</span><b>{closedAt}</b><small>{receipt.closed_by_name}</small></div></div>
       <div className="cash-receipt-values">
@@ -66,20 +210,8 @@ function CashCloseReceipt({ receipt, onClose }: { receipt: Closure; onClose: () 
         <p className="total"><span>Efectivo esperado</span><b>{money.format(Number(receipt.expected_amount || 0))}</b></p><p><span>Efectivo contado</span><b>{money.format(Number(receipt.counted_amount || 0))}</b></p><p className={Number(receipt.difference || 0) === 0 ? 'balanced' : 'difference'}><span>Diferencia</span><b>{money.format(Number(receipt.difference || 0))}</b></p>
       </div>
       <section className="cash-receipt-movements"><h3>Movimientos del turno</h3>{movements.length ? movements.map(move => <article key={move.id}><div><b>{move.type === 'in' ? 'Entrada' : 'Salida'} · {move.reason}</b><small>{move.actor_name} · {new Date(move.created_at).toLocaleString('es-CO', { dateStyle: 'short', timeStyle: 'short' })}</small></div><strong>{move.type === 'in' ? '+' : '−'} {money.format(Number(move.amount || 0))}</strong></article>) : <p>Sin entradas o salidas adicionales.</p>}</section>
+      {receipt.close_observation && <p>Observación: {receipt.close_observation}</p>}
       <footer><p>Este comprobante registra ventas, movimientos y conteo del turno.</p><div className="cash-receipt-actions"><Button variant="outline" onClick={onClose}>Cerrar</Button><Button onClick={() => window.print()}><Printer />Imprimir cierre</Button></div></footer>
     </section>
   </div>;
 }
-
-function LegacyCashCloseReceipt({ receipt, onClose }: { receipt: Closure; onClose: () => void }) {
-  let movements: CashMovement[] = [];
-  if (Array.isArray(receipt.movements)) movements = receipt.movements;
-  else if (typeof receipt.movements === 'string') { try { const parsed = JSON.parse(receipt.movements); if (Array.isArray(parsed)) movements = parsed; } catch { movements = []; } }
-  const cashSales = Number(receipt.cash_sales || 0), cardSales = Number(receipt.card_sales || 0), transferSales = Number(receipt.transfer_sales || 0), otherSales = Number(receipt.other_sales || 0);
-  const totalSales = cashSales + cardSales + transferSales + otherSales;
-  const openedAt = new Date(receipt.opened_at).toLocaleString('es-CO', { dateStyle: 'medium', timeStyle: 'short' });
-  const closedAt = new Date(receipt.closed_at).toLocaleString('es-CO', { dateStyle: 'medium', timeStyle: 'short' });
-  return <div className="cash-close-receipt-backdrop" role="dialog" aria-modal="true" aria-label={`Comprobante de cierre ${receipt.id}`} onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}><section className="cash-close-receipt"><header><div><b>DitaEssence Taller</b><h2>Comprobante de cierre de caja</h2><p>Turno #{receipt.id}</p></div><button className="cash-receipt-close" aria-label="Cerrar comprobante" onClick={onClose}><X /></button></header><div className="cash-receipt-meta"><div><span>Apertura</span><b>{openedAt}</b><small>{receipt.opened_by_name}</small></div><div><span>Cierre</span><b>{closedAt}</b><small>{receipt.closed_by_name}</small></div></div><div className="cash-receipt-values"><p><span>Fondo inicial</span><b>{money.format(Number(receipt.opening_amount || 0))}</b></p><p><span>Ventas en efectivo</span><b>{money.format(Number(receipt.cash_sales || 0))}</b></p><p><span>Entradas adicionales</span><b>{money.format(Number(receipt.cash_entries || 0))}</b></p><p><span>Salidas adicionales</span><b>− {money.format(Number(receipt.cash_outs || 0))}</b></p><p className="total"><span>Efectivo esperado</span><b>{money.format(Number(receipt.expected_amount || 0))}</b></p><p><span>Efectivo contado</span><b>{money.format(Number(receipt.counted_amount || 0))}</b></p><p className={Number(receipt.difference || 0) === 0 ? 'balanced' : 'difference'}><span>Diferencia</span><b>{money.format(Number(receipt.difference || 0))}</b></p></div><section className="cash-receipt-movements"><h3>Movimientos del turno</h3>{movements.length ? movements.map(move => <article key={move.id}><div><b>{move.type === 'in' ? 'Entrada' : 'Salida'} · {move.reason}</b><small>{move.actor_name} · {new Date(move.created_at).toLocaleString('es-CO', { dateStyle: 'short', timeStyle: 'short' })}</small></div><strong>{move.type === 'in' ? '+' : '−'} {money.format(Number(move.amount || 0))}</strong></article>) : <p>Sin entradas o salidas adicionales.</p>}</section><footer><p>Este comprobante registra el conteo y los movimientos del turno.</p><div className="cash-receipt-actions"><Button variant="outline" onClick={onClose}>Cerrar</Button><Button onClick={() => window.print()}><Printer />Imprimir cierre</Button></div></footer></section></div>;
-}
-
-function Card({ label, value, icon }: any) { return <article className="cash-card"><div>{icon}</div><p>{label}</p><b>{value}</b></article>; }

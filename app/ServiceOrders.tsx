@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { Switch } from "@/components/ui/switch";
 import { ReceptionPhotos, SavedServicePhotos } from './ServicePhotos';
 import type { ReceiptSettings } from './receipt-settings';
 
@@ -1458,11 +1459,7 @@ function PaymentModal({ close, save, busy }: any) {
             </select>
           </label>
           <label className="service-wide service-payment-print-option">
-            <input
-              type="checkbox"
-              checked={printReceipt}
-              onChange={(event) => setPrintReceipt(event.target.checked)}
-            />
+            <Switch checked={printReceipt} onCheckedChange={setPrintReceipt} />
             <span>
               <b>Imprimir recibo actualizado al guardar</b>
               <small>Incluye este abono, el medio de pago y el saldo pendiente.</small>

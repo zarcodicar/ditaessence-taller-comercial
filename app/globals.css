@@ -791,14 +791,40 @@ main.min-h-screen :is(.pos-search,.sales-search,.inventory-search,.inventory-for
 }
 
 .pos-setting-row { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
-.pos-setting-row p { margin-top: .25rem; font-size: .85rem; color: #b7c4d4; }
-.pos-setting-switch { display: flex; align-items: center; flex: none; width: 3rem; height: 1.75rem; padding: .2rem; border-radius: 2rem; background: #3a4352; }
-.pos-setting-switch span { width: 1.25rem; height: 1.25rem; border-radius: 50%; background: #f8fafc; }
-.pos-setting-switch[aria-checked="true"] { justify-content: end; background: #b6f000; }
-.pos-setting-switch[aria-checked="true"] span { background: #141922; }
-.pos-setting-switch:focus-visible, .receipt-format-field select:focus-visible { outline: 2px solid #b6f000; outline-offset: 3px; }
+.pos-setting-row small { display: block; margin-top: .25rem; font-size: .85rem; color: #b7c4d4; }
+.receipt-format-field select:focus-visible { outline: 2px solid #b6f000; outline-offset: 3px; }
 .receipt-format-field { display: block; margin-bottom: .75rem; font-size: .875rem; font-weight: 500; }
 .receipt-format-field select { display: block; width: 100%; min-height: 2.5rem; margin-top: .25rem; border: 1px solid #3a4352; border-radius: .5rem; padding: 0 .75rem; background: #090c11; color: #f8fafc; color-scheme: dark; }
 .pos-cash-calculator .pos-cash-result { justify-content: space-between; align-items: center; padding: .65rem .75rem; border-radius: .5rem; background: #25341b; color: #dcfca7; }
 .pos-cash-calculator .pos-cash-result.is-missing { background: #3b2d1c; color: #fde68a; }
 .pos-cash-result strong { font-size: 1.25rem; font-variant-numeric: tabular-nums; }
+
+.dtc-switch { position: relative; display: inline-flex; flex: none; width: 3rem; height: 1.75rem; vertical-align: middle; }
+.dtc-switch > input { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.dtc-switch > .dtc-switch-track { position: absolute; inset: 0; display: block; border-radius: 2rem; background: #3a4352; transition: background-color 160ms ease; }
+.dtc-switch-track::before { content: ""; position: absolute; top: .25rem; left: .25rem; width: 1.25rem; height: 1.25rem; border-radius: 50%; background: #f8fafc; transition: transform 160ms ease, background-color 160ms ease; }
+.dtc-switch > input:checked + .dtc-switch-track { background: #b6f000; }
+.dtc-switch > input:checked + .dtc-switch-track::before { transform: translateX(1.25rem); background: #141922; }
+.dtc-switch > input:focus-visible + .dtc-switch-track { outline: 2px solid #b6f000; outline-offset: 3px; }
+.dtc-switch > input:disabled { cursor: not-allowed; }
+.dtc-switch > input:disabled + .dtc-switch-track { opacity: .55; }
+@media (prefers-reduced-motion: reduce) {
+  .dtc-switch > .dtc-switch-track, .dtc-switch-track::before { transition: none; }
+}
+
+.cash-overview { border: 1px solid #303846; border-radius: 1rem; background: #141922; padding: 1rem; }
+.cash-overview h3 { font-weight: 800; margin-bottom: .65rem; }
+.cash-expected, .cash-sales-total { display: flex; align-items: center; gap: .75rem; padding: .75rem; border-radius: .7rem; background: #222b1b; color: #d4f989; }
+.cash-expected strong, .cash-sales-total strong { display: block; font-size: clamp(1.4rem, 3vw, 2rem); font-variant-numeric: tabular-nums; }
+.cash-sales-total { justify-content: space-between; background: #202733; color: #f8fafc; }
+.cash-overview dl { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .4rem .75rem; margin-top: 1rem; }
+.cash-overview dd { text-align: right; font-variant-numeric: tabular-nums; }
+.cash-positive { color: #86efac; }
+.cash-negative { color: #fca5a5; }
+.cash-panel select, .cash-history-filters select, .cash-close-panel textarea { display: block; width: 100%; border: 1px solid #465163; border-radius: .5rem; background: #10141b; color: #f8fafc; padding: .5rem; }
+.cash-close-panel .cash-denominations { display: grid; grid-template-columns: repeat(auto-fit, minmax(6rem, 1fr)); gap: .55rem; }
+.cash-counter-toggle { display: flex !important; align-items: center; gap: .6rem; }
+.cash-view { display: grid; gap: 1rem; }
+.cash-view .cash-grid { margin: 0; }
+.cash-history-filters { flex-wrap: wrap; }
+.cash-move { overflow-wrap: anywhere; }
