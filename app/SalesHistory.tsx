@@ -119,11 +119,12 @@ export function SalesHistory({ sales, onDelete, isWorker, onNotify, canDelete = 
       </div>
       {detail && (
         <div className="sale-detail-backdrop">
-          <section className="sale-detail sale-receipt print-receipt">
+          <section className={`sale-detail sale-receipt print-receipt pos-paper-${receipt.paper}`}>
             <button className="print-hide" onClick={() => setDetail(null)}>
               <X />
             </button>
             <header className="thermal-receipt-header">
+              {receipt.logo && <img className="pos-receipt-logo" src={receipt.logo} alt="" />}
               <b>{receipt.businessName}</b>
               {(receipt.address || receipt.phone) && <div className="thermal-receipt-business">{receipt.address && <span>{receipt.address}</span>}{receipt.phone && <span>Tel. {receipt.phone}</span>}</div>}
               <h2>Comprobante de venta</h2>
@@ -167,13 +168,14 @@ export function SalesHistory({ sales, onDelete, isWorker, onNotify, canDelete = 
                 </article>
               ))}
             </div>
+            {detail.items.some((item: any) => item.discount > 0) && <div className="pos-receipt-discount">
+              <span>Descuento −{money.format(detail.items.reduce((sum: number, item: any) => sum + (item.discount || 0) * item.qty, 0))}</span>
+            </div>}
             <div className="thermal-receipt-total">
               <span>Total</span>
               <strong>{money.format(detail.total)}</strong>
             </div>
-            <section className="thermal-receipt-policy">
-              <p>{receipt.warranty}</p>
-            </section>
+            {receipt.warranty && <section className="thermal-receipt-policy"><p>{receipt.warranty}</p></section>}
             <footer className="thermal-receipt-footer">
               <p>{receipt.thankYou}</p>
               <small>Conserve este comprobante.</small>

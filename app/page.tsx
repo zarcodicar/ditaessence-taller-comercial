@@ -298,11 +298,16 @@ export default function Home() {
     });
     if (qty <= 0) setCartPrices(prices => { const updated = { ...prices }; delete updated[id]; return updated; });
   };
+  const checkoutAttempt = useRef<{ key: string; id: string } | null>(null);
   const addSale = async (payment = 'Efectivo', soldItems = lines.map((p) => ({ id: p.id, name: p.name, qty: cart[p.id], price: cartPrices[p.id] ?? p.price, originalPrice: p.price, discount: Math.max(0, p.price - (cartPrices[p.id] ?? p.price)), isGift: (cartPrices[p.id] ?? p.price) === 0, cost: p.cost || 0 })), paymentBreakdown: Record<string, number> = { [payment]: total }) => {
     if (!lines.length) return false;
     if (!cashOpen) { setNotice('La caja está cerrada. Abre caja antes de registrar cualquier venta.'); return false; }
     const saleMoment = new Date();
-    const clientId = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    const key = JSON.stringify([account?.id, cashShift.id, soldItems, paymentBreakdown]);
+    if (checkoutAttempt.current?.key !== key) {
+      checkoutAttempt.current = { key, id: globalThis.crypto?.randomUUID?.() || (Date.now().toString() + '-' + Math.random().toString(16).slice(2)) };
+    }
+    const clientId = checkoutAttempt.current.id;
     const lastNumber = salesHistory.reduce((highest, sale) => Math.max(highest, Number(String(sale.number || '').replace(/\D/g, '')) || 0), 0);
     const sale = { clientId, number: `V-${String(lastNumber + 1).padStart(5, '0')}`, createdAt: saleMoment.toISOString(), date: localDateKey(saleMoment), payment, paymentBreakdown, total, items: soldItems };
     const cashReceived = Number(paymentBreakdown.Efectivo || 0);
@@ -325,6 +330,7 @@ export default function Home() {
         lastSavedState.current = businessStateSignature(data.businessState?.products || [], data.businessState?.sales || [], categoryNames(data.businessState?.products || [], data.businessState?.categories || []), normalizeReceiptSettings(data.businessState?.receiptSettings));
         setCashShift(data.cashShift ?? null);
         if (cashReceived > 0) setCash((value) => value + cashReceived);
+        checkoutAttempt.current = null;
         setCart({});
         setCartPrices({});
         setNotice(`Venta registrada por ${currency.format(total)}. Inventario y caja actualizados.`);
@@ -333,7 +339,13 @@ export default function Home() {
     }
     const pendingEntry = { ...entry, offline: true };
     const nextPending = [...localValue<OfflineSale[]>(scopedStorageKey(OFFLINE_SALES), []), pendingEntry];
-    saveLocal(scopedStorageKey(OFFLINE_SALES), nextPending);
+    try {
+      window.localStorage.setItem(scopedStorageKey(OFFLINE_SALES), JSON.stringify(nextPending));
+    } catch {
+      setNotice('No pudimos guardar la venta en este dispositivo. Conservamos el carrito para que reintentes al recuperar la conexión.');
+      return false;
+    }
+    checkoutAttempt.current = null;
     setPendingSales(nextPending);
     setProducts((old) => old.map((product) => {
       const item = soldItems.find((line: any) => String(line.id) === String(product.id));
@@ -370,7 +382,7 @@ export default function Home() {
     </aside>
     <section className="app-main lg:pl-64"><header className="app-header flex h-20 items-center justify-between border-b border-slate-200 bg-white px-5 sm:px-8"><div className="flex min-w-0 gap-3"><Button aria-label="Abrir menú" variant="ghost" size="icon" className="mobile-menu-button lg:hidden" onClick={() => setMobileNavOpen(true)}><Menu /></Button><div className="min-w-0"><p className="header-date text-xs capitalize text-slate-500">{todayLabel}</p><h1 className="truncate text-lg font-bold">{section === 'Vender' ? 'Punto de venta' : section}</h1></div></div><div className="header-actions flex items-center gap-3 text-sm"><span className={`sync-status ${!online ? 'is-offline' : pendingSales.length ? 'is-pending' : 'is-online'}`}>{!online ? <WifiOff /> : <CloudUpload />}<b>{!online ? 'Sin conexión' : pendingSales.length ? 'Sincronizando' : 'En línea'}</b>{pendingSales.length > 0 && <small>{pendingSales.length}</small>}</span><span className={`cash-status ${cashOpen ? 'is-open' : ''}`}>Caja · {cashOpen ? 'Abierta' : 'Cerrada'}</span><PwaInstallButton />{activeRole === 'owner' && <div className="notification-wrap"><NotificationBell notifications={notifications} onOpen={() => selectSection('Notificaciones')} /></div>}<span className="hidden text-slate-400 md:block">{account.name}</span><button onClick={logout} className="desktop-logout rounded-md border border-slate-700 px-2 py-1 text-xs text-slate-300 hover:text-white">Salir</button><div className="account-avatar grid size-9 place-items-center rounded-full bg-slate-900 font-bold text-slate-100">{account.name.slice(0, 2).toUpperCase()}</div></div></header>
       <div className="app-content mx-auto max-w-[1600px] p-4 sm:p-6 xl:p-8">{notice && <div role="status" className="app-notice mb-5 flex items-center justify-between rounded-xl border border-lime-200 bg-lime-50 p-3 text-sm text-lime-800"><span><CheckCircle2 className="mr-2 inline size-4" />{notice}</span><button aria-label="Cerrar aviso" onClick={() => setNotice('')}><X className="size-4" /></button></div>}
-        {section === 'Punto de venta' && <PointOfSale onFirstProduct={online && visibleNav.some(item => item.label === 'Inventario') ? () => { selectSection('Inventario'); setOpenProductOnEntry(true); } : undefined} onOpenCash={online && visibleNav.some(item => item.label === 'Caja y movimientos') ? () => { selectSection('Caja y movimientos'); requestAnimationFrame(() => document.querySelector<HTMLInputElement>('.cash-open input')?.focus()); } : undefined} receiptSettings={receiptSettings} cashOpen={cashOpen} products={products} cart={cart} cartPrices={cartPrices} setCartPrice={(id: number, price: number) => setCartPrices(old => ({ ...old, [id]: Math.max(0, Math.round(price) || 0) }))} total={total} search={search} setSearch={setSearch} add={(id: number) => setQty(id, (cart[id] || 0) + 1)} setQty={setQty} checkout={addSale} onNotice={setNotice} onCashShift={setCashShift} />}
+        {section === 'Punto de venta' && <PointOfSale canSeeCosts={activeRole === "owner" || currentWorkerPermissions.includes("Inventario") || currentWorkerPermissions.includes("Ver costos y márgenes")} onFirstProduct={online && visibleNav.some(item => item.label === 'Inventario') ? () => { selectSection('Inventario'); setOpenProductOnEntry(true); } : undefined} onOpenCash={online && visibleNav.some(item => item.label === 'Caja y movimientos') ? () => { selectSection('Caja y movimientos'); requestAnimationFrame(() => document.querySelector<HTMLInputElement>('.cash-open input')?.focus()); } : undefined} receiptSettings={receiptSettings} cashOpen={cashOpen} products={products} cart={cart} cartPrices={cartPrices} setCartPrice={(id: number, price: number) => setCartPrices(old => ({ ...old, [id]: Math.max(0, Math.round(price) || 0) }))} total={total} search={search} setSearch={setSearch} add={(id: number) => setQty(id, (cart[id] || 0) + 1)} setQty={setQty} checkout={addSale} onNotice={setNotice} onCashShift={setCashShift} />}
         {section === 'Ventas' && <SalesHistory receiptSettings={receiptSettings} canDelete={online} isWorker={activeRole === 'worker'} onNotify={async (alert: any) => { const created = { id: Date.now(), type: alert.type, severity: alert.severity || 'info', message: alert.text, actor_name: account.name, entity_type: alert.entityType, entity_id: alert.entityId, details: alert.details || {}, createdAt: new Date().toISOString() }; const response = await fetch('/api/auth', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'notify-owner', ...alert }) }); if (response.ok) setNotifications((old) => [created, ...old]); }} sales={salesHistory} onDelete={async (sale: any) => { if (sale.payment === 'Efectivo' && Number(sale.total) > 0) { const response = await fetch('/api/auth', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'void-cash-sale', amount: sale.total }) }); const result = await response.json(); if (!response.ok) return setNotice(result.error || 'No fue posible ajustar la caja.'); setCashShift(result.shift); } setProducts((old) => old.map((product) => { const item = sale.items.find((line: any) => line.id === product.id); return item ? { ...product, stock: product.stock + item.qty } : product; })); if (sale.payment === 'Efectivo' && Number(sale.total) > 0) setCash((old) => Math.max(0, old - sale.total)); setSalesHistory((old) => old.filter((item) => item.number !== sale.number)); setNotice(`Venta ${sale.number} eliminada y existencias restauradas.`); }} />}
         {section === 'Inventario' && <Inventory openOnEntry={openProductOnEntry} products={products} categories={categories} onNotice={setNotice} canManage={online && (activeRole === 'owner' || currentWorkerPermissions.includes('Inventario'))} canDelete={online && activeRole === 'owner'} canEditCategories={online && activeRole === 'owner'} canDeleteCategories={online && activeRole === 'owner'} canSeeCosts={activeRole === 'owner' || currentWorkerPermissions.includes('Inventario') || currentWorkerPermissions.includes('Ver costos y márgenes')} canSeeFinancials={activeRole === 'owner' || currentWorkerPermissions.includes('Ver indicadores financieros')} addCategory={(name: string) => setCategories(old => categoryNames([], [...old, name]))} renameCategory={(oldName: string, newName: string) => { setCategories(old => categoryNames([], old.map(category => category === oldName ? newName : category))); setProducts(old => old.map(product => product.category === oldName ? { ...product, category: newName } : product)); }} removeCategory={(name: string) => { setCategories(old => old.filter(category => category !== name)); setProducts(old => old.map(product => product.category === name ? { ...product, category: 'Sin categoría' } : product)); }} add={(product) => setProducts((old) => [...old, product])} update={(product) => setProducts((old) => old.map((p) => p.id === product.id ? product : p))} remove={(id) => setProducts((old) => old.filter((p) => p.id !== id))} />}
         {section === 'Órdenes de servicio' && <ServiceOrders receiptSettings={receiptSettings} onNotice={setNotice} onCashShift={setCashShift} isOwner={activeRole === 'owner'} />}
@@ -502,7 +514,24 @@ function ReceiptSettingsPanel({ value, onSave, notice }: { value: ReceiptSetting
     onSave(next);
     notice('Datos del recibo guardados. Las próximas impresiones y reimpresiones usarán esta información.');
   };
-  return <Panel title="Datos adicionales para recibos"><div className="receipt-settings-intro"><ReceiptText/><div><b>Personaliza la factura del local</b><p>Estos datos aparecen en todos los comprobantes de venta. Solo el propietario puede modificarlos.</p></div></div><div className="receipt-settings-grid"><Field label="Nombre que aparece en la factura" value={form.businessName} onChange={businessName => setForm({...form,businessName})} placeholder="Ej. Nombre de tu tienda"/><Field label="Teléfono" value={form.phone} onChange={phone => setForm({...form,phone})} placeholder="Ej. 315 780 1078"/><Field label="Dirección" value={form.address} onChange={address => setForm({...form,address})} placeholder="Ej. Carrera 13 # 72-71"/><Field label="Mensaje de agradecimiento" value={form.thankYou} onChange={thankYou => setForm({...form,thankYou})} placeholder="Gracias por su compra"/></div><label className="receipt-settings-message">Mensaje de garantía<textarea value={form.warranty} onChange={event=>setForm({...form,warranty:event.target.value})} rows={5}/></label><div className="receipt-settings-preview"><small>Vista previa del encabezado</small><b>{form.businessName || DEFAULT_RECEIPT_SETTINGS.businessName}</b>{form.address && <span>{form.address}</span>}{form.phone && <span>Tel. {form.phone}</span>}</div><Button className="settings-save" onClick={save}><ReceiptText/>Guardar datos del recibo</Button></Panel>;
+  return <Panel title="Datos adicionales para recibos"><div className="receipt-settings-intro"><ReceiptText/><div><b>Personaliza la factura del local</b><p>Estos datos aparecen en todos los comprobantes de venta. Solo el propietario puede modificarlos.</p></div></div><div className="receipt-settings-grid"><Field label="Nombre que aparece en la factura" value={form.businessName} onChange={businessName => setForm({...form,businessName})} placeholder="Ej. Nombre de tu tienda"/><Field label="Teléfono" value={form.phone} onChange={phone => setForm({...form,phone})} placeholder="Ej. 315 780 1078"/><Field label="Dirección" value={form.address} onChange={address => setForm({...form,address})} placeholder="Ej. Carrera 13 # 72-71"/><Field label="Mensaje de agradecimiento" value={form.thankYou} onChange={thankYou => setForm({...form,thankYou})} placeholder="Gracias por su compra"/></div><div className="receipt-settings-grid">
+      <label><input type="checkbox" checked={form.cashCalculator} onChange={event => setForm({...form, cashCalculator: event.target.checked})}/> Calculadora de cambio en efectivo</label>
+      <label>Formato de recibo <select value={form.paper} onChange={event => setForm({...form, paper: event.target.value as typeof form.paper})}><option>58mm</option><option>80mm</option><option>A4</option></select></label>
+      <label>Logotipo del negocio <input type="file" accept="image/png,image/jpeg,image/webp" onChange={event => {
+        const file = event.target.files?.[0];
+        if (!file) return;
+        if (file.size > 250000 || !['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+          event.target.setCustomValidity('Selecciona una imagen PNG, JPG o WebP de hasta 250 KB.');
+          event.target.reportValidity();
+          event.target.setCustomValidity('');
+          return;
+        }
+        const reader = new FileReader();
+        reader.onload = () => setForm(current => ({...current, logo: String(reader.result)}));
+        reader.readAsDataURL(file);
+      }}/></label>
+      {form.logo && <Button variant="outline" onClick={() => setForm({...form, logo: ''})}>Quitar logotipo</Button>}
+    </div><label className="receipt-settings-message">Mensaje de garantía<textarea value={form.warranty} onChange={event=>setForm({...form,warranty:event.target.value})} rows={5}/></label><div className="receipt-settings-preview"><small>Vista previa del encabezado</small><b>{form.businessName || DEFAULT_RECEIPT_SETTINGS.businessName}</b>{form.address && <span>{form.address}</span>}{form.phone && <span>Tel. {form.phone}</span>}</div><Button className="settings-save" onClick={save}><ReceiptText/>Guardar datos del recibo</Button></Panel>;
 }
 
 function Config4({ account, setAccount, notice, workers, setWorkers, receiptSettings, setReceiptSettings }: any) {

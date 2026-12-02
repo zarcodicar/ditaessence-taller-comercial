@@ -4,6 +4,9 @@ export type ReceiptSettings = {
   address: string;
   thankYou: string;
   warranty: string;
+  cashCalculator: boolean;
+  paper: '58mm' | '80mm' | 'A4';
+  logo: string;
 };
 
 export const DEFAULT_RECEIPT_SETTINGS: ReceiptSettings = {
@@ -11,7 +14,10 @@ export const DEFAULT_RECEIPT_SETTINGS: ReceiptSettings = {
   phone: '3157801078',
   address: 'Carrera 13 # 72-71',
   thankYou: 'Gracias por su compra',
-  warranty: 'GARANTÍA: Para hacer efectiva la garantía es indispensable presentar este tiquete, el empaque y el producto en perfecto estado. La garantía aplica únicamente por fallas atribuibles al producto. No se realizan devoluciones de dinero. Si la falla no puede ser solucionada, se realizará cambio por otro producto de igual o similar valor, según corresponda.',
+  warranty: '',
+  cashCalculator: false,
+  paper: '80mm',
+  logo: '',
 };
 
 export function receiptSettings(value: unknown): ReceiptSettings {
@@ -21,6 +27,9 @@ export function receiptSettings(value: unknown): ReceiptSettings {
     phone: String(source.phone ?? DEFAULT_RECEIPT_SETTINGS.phone).trim(),
     address: String(source.address ?? DEFAULT_RECEIPT_SETTINGS.address).trim(),
     thankYou: String(source.thankYou ?? DEFAULT_RECEIPT_SETTINGS.thankYou).trim() || DEFAULT_RECEIPT_SETTINGS.thankYou,
-    warranty: String(source.warranty ?? DEFAULT_RECEIPT_SETTINGS.warranty).trim() || DEFAULT_RECEIPT_SETTINGS.warranty,
+    warranty: String(source.warranty ?? '').trim(),
+    cashCalculator: source.cashCalculator === true,
+    paper: source.paper === '58mm' || source.paper === 'A4' ? source.paper : '80mm',
+    logo: typeof source.logo === 'string' && /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(source.logo) && source.logo.length <= 350000 ? source.logo : '',
   };
 }

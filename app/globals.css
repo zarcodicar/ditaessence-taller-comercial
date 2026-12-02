@@ -744,3 +744,47 @@ main.min-h-screen :is(.pos-search,.sales-search,.inventory-search,.inventory-for
   .app-header .account-avatar{display:none}
   .app-header h1{overflow-wrap:normal;word-break:normal;text-wrap:balance}
 }
+
+/* Point-of-sale cart and receipt layouts. */
+.pos-card { display: flex; flex-direction: column; }
+.pos-card-price { margin-top: auto; padding-top: .7rem; }
+.pos-cart-title > div { color: #d1fa70; }
+.pos-cart-content { flex: 1; min-height: 0; overflow: auto; }
+.pos-cart-content .pos-lines { max-height: none; overflow: visible; }
+.pos-checkout-footer { flex: none; padding: .65rem 1rem; border-top: 1px solid #3a4352; background: #141922; }
+.pos-checkout-footer .pos-total { display: flex; justify-content: space-between; align-items: center; }
+.pos-checkout-footer .pos-charge { margin-top: .35rem; }
+.pos-cart .pos-print { background: #202733 !important; color: #f8fafc !important; border-color: #596273 !important; }
+.pos-cart .pos-service-exit .button { background: #243b27 !important; color: #eaffdf !important; }
+.pos-summary .pos-split-payments { display: grid; grid-template-columns: minmax(0, 1fr); }
+.pos-split-payments label { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.pos-split-payments label button, .pos-cash-calculator button { border: 1px solid #596273; border-radius: .4rem; padding: .35rem .5rem; color: #e2e8f0; }
+.pos-split-payments label button { grid-column: 2; font-size: .72rem; }
+.pos-split-payments label button:disabled { opacity: .55; }
+.pos-cash-calculator { display: grid; gap: .5rem; padding: .75rem 1rem; }
+.pos-cash-calculator div { display: flex; flex-wrap: wrap; gap: .35rem; }
+.pos-cash-calculator input { background: #0b0e13; color: #f8fafc; border: 1px solid #596273; border-radius: .4rem; padding: .5rem; }
+.pos-below-cost { color: #fde68a; }
+.pos-receipt-logo { display: block; max-width: 60%; max-height: 4rem; object-fit: contain; margin: 0 auto .4rem; }
+.pos-receipt-discount { display: grid; gap: .2rem; font-size: .75rem; }
+@media (max-width: 1100px) {
+  .pos-cart { position: static; height: auto; }
+  .pos-cart-content { max-height: min(58dvh, 34rem); }
+}
+@media print {
+  main.min-h-screen .print-receipt.pos-paper-58mm, .print-receipt.pos-paper-58mm { max-width: 58mm !important; padding: 2mm !important; }
+  main.min-h-screen .print-receipt.pos-paper-A4, .print-receipt.pos-paper-A4 { max-width: 190mm !important; padding: 5mm !important; }
+  .print-receipt .pos-receipt-logo { display: block !important; max-height: 15mm; }
+}
+
+@media (max-width: 1100px) {
+  .pos-checkout-footer { position: sticky; bottom: 0; z-index: 2; }
+}
+
+@media print {
+  @page dtc-sale-a4 { size: A4; margin: 10mm; }
+  .pos-paper-A4 { page: dtc-sale-a4; }
+}
+@media (max-width: 1100px) {
+  .pos-cart { overflow: clip; }
+}
