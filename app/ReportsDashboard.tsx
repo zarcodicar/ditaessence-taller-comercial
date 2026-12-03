@@ -68,17 +68,23 @@ export function ReportsDashboard() {
 }
 
 function MetricCards({ metrics }: { metrics: Metric[] }) {
-  return <div className="business-report-metrics">{metrics.map(metric => <article key={metric.label}>
+  return <div className="business-report-metrics">{metrics.map(metric => <article key={metric.label} data-primary={/^(Ingresos cobrados|Utilidad del período|Ingresos netos de ventas|Capital invertido)$/.test(metric.label)} data-tone={metric.value !== null && metric.value < 0 ? "loss" : /pendiente|por cobrar|agotado|reponer/i.test(metric.label) ? "warning" : /utilidad|ganancia/i.test(metric.label) ? "gain" : "info"}>
     <span>{metric.label}</span>
-    <strong data-number={metric.value ?? undefined} data-negative={metric.value !== null && metric.value < 0}>{format(metric.value, metric.type)}</strong>
+    <strong data-format={metric.type || "money"} data-number={metric.value ?? undefined} data-negative={metric.value !== null && metric.value < 0}>{format(metric.value, metric.type)}</strong>
     {metric.note && <small>{metric.note}</small>}
   </article>)}</div>;
 }
 
-type Row = { label: string; value: string };
-function RowList({ title, rows }: { title:string; rows:Row[] }) {
+type Row = { label: string; value: string; amount?: number | null };
+function RowList({ title, rows, donut = false }: { title:string; rows:Row[]; donut?:boolean }) {
+  const colors = ["#a3e635","#60a5fa","#fbbf24","#c084fc","#2dd4bf","#fb7185"];
+  const total = rows.reduce((sum,row)=>sum+Math.max(0,row.amount ?? 0),0);
+  const max = Math.max(1,...rows.map(row=>Math.abs(row.amount ?? 0)));
+  let offset = 0;
+  const sectors = rows.map((row,index)=>{ const start=offset; offset+=Math.max(0,row.amount ?? 0)/total*100; return colors[index%colors.length]+" "+start+"% "+offset+"%"; });
   return <section className="business-report-panel"><h3>{title}</h3>
-    {rows.length ? <dl>{rows.map(row => <div key={row.label}><dt>{row.label}</dt><dd>{row.value}</dd></div>)}</dl>
+    {donut && total > 0 && rows.every(row=>row.amount != null && row.amount >= 0) && <div className="report-donut" aria-hidden style={{background:"conic-gradient("+sectors.join(",")+")"}}/>}
+    {rows.length ? <dl>{rows.map((row,index) => <div key={index}><dt>{donut && <i className="report-key" style={{background:colors[index%colors.length]}}/>}{row.label}{!donut && row.amount != null && <span aria-hidden className="report-rank" style={{width:Math.abs(row.amount)/max*100+"%",background:row.amount<0?"#fb7185":undefined}}/>}</dt><dd>{row.value}</dd></div>)}</dl>
       : <p className="business-report-state">Sin registros para este período.</p>}
   </section>;
 }
@@ -97,7 +103,7 @@ function Comparison({ title, current, previous }: { title:string; current:Metric
         </div>
         <p>{format(metric.value)} · {format(prior)}</p>
         {focus === metric.label && <small>
-          {metric.value === null || prior === null ? 'Datos insuficientes para calcular la variación.' : 'Variación ' + money.format(metric.value - prior)}
+          {metric.value === null || prior === null ? 'Datos insuficientes para calcular la variación.' : 'Variación ' + money.format(metric.value - prior) + (prior > 0 ? ' (' + number.format((metric.value - prior) / prior * 100) + ' %)' : '')}
         </small>}
       </div>;
     })}
@@ -112,14 +118,19 @@ function Evolution({ series, workshop, costs }: {series:Report['series'];worksho
   const labels=workshop ? ['Cobrado','Reconocido','Utilidad registrada'] : ['Ingresos reconocidos','Costos registrados','Utilidad registrada'];
   const count=costs ? 3 : workshop ? 2 : 1;
   const max=Math.max(1,...series.flatMap(item=>values(item).slice(0,count).map(value=>Math.abs(value ?? 0))));
+  const negative = series.some(item=>values(item).slice(0,count).some(value=>(value ?? 0)<0));
+  const positive = series.some(item=>values(item).slice(0,count).some(value=>(value ?? 0)>0));
+  const zero = negative ? positive ? 50 : 100 : 0;
   if (!entry) return null;
   return <section className="business-report-panel business-report-timeline">
     <h3>{workshop ? 'Evolución del taller' : 'Evolución del negocio'}</h3>
+    <p className="report-series-key">{labels.slice(0,count).map((label,index)=><span key={label}><i className="report-key" style={{background:["#a9e622","#82aaca","#debd78"][index]}}/>{label}</span>)}</p>
+    <div className="report-axis">{positive && <span>{format(max)}</span>}<span>{format(0)}</span>{negative && <span>{format(-max)}</span>}</div>
     <div className="business-report-timeline-bars">
       {series.map((item,index)=><button type="button" key={item.period.from} aria-pressed={selected===index} onClick={()=>setSelected(index)}
-        aria-label={dateLabel(item.period.from)+' al '+dateLabel(item.period.to)}>
-        <span className="business-report-timeline-columns">{values(item).slice(0,count).map((value,position)=>
-          <span key={labels[position]} data-negative={value !== null && value < 0} style={{height:Math.abs(value ?? 0)/max*100+'%'}}/>)}</span>
+        title={values(item).slice(0,count).map((value,i)=>labels[i]+" "+format(value)).join(" · ")} aria-label={dateLabel(item.period.from)+' al '+dateLabel(item.period.to)}>
+        <span className="business-report-timeline-columns" style={{"--zero":zero+"%"} as React.CSSProperties}>{values(item).slice(0,count).map((value,position)=>
+          <span key={labels[position]} data-negative={value !== null && value < 0} style={{height:Math.abs(value ?? 0)/max*(negative&&positive?50:100)+'%',bottom:(value ?? 0)<0?undefined:zero+"%",top:(value ?? 0)<0?100-zero+"%":undefined,left:position*30+"%"}}/>)}</span>
         <small>{dateLabel(item.period.from).slice(0,5)}</small>
       </button>)}
     </div>
@@ -138,19 +149,34 @@ function ReportContent({ report, tab, onTab }: { report:Report; tab:Tab; onTab:(
     const main = body.current;
     if (!main) return;
     const date = new Date(report.generatedAt).toLocaleString('es-CO',{timeZone:'America/Bogota'});
-    const rows: (string|number)[][] = [
+    const rows: import("./business-report-export").ExportValue[][] = [
       ['Negocio',report.business],['Fecha de generación',date],['Sección',section],
       ['Período consultado',dateLabel(periods.current.from)+' al '+dateLabel(periods.current.to)],
     ];
-    for (const element of main.querySelectorAll<HTMLElement>('h3,.business-report-period,.business-report-metrics article,.business-report-panel dl > div,.business-report-chart > div')) {
+    for (const element of main.querySelectorAll<HTMLElement>('h3,.business-report-period,.business-report-metrics article,.business-report-panel dl > div,.business-report-chart > div,[data-export-row]')) {
+      if (element.matches('[data-export-row]')) {
+        rows.push(Array.from(element.children,cell=>kind==='xlsx' && cell.hasAttribute('data-number') ? {value:Number(cell.getAttribute('data-number')),format:cell.getAttribute('data-format') || 'number'} : cell.textContent || ''));
+        continue;
+      }
       const indicator=element.querySelector('strong[data-number]');
       const fields=[...element.querySelectorAll('dt,dd')];
       if (indicator && kind === 'xlsx') {
-        rows.push([element.querySelector('span')?.textContent || '',Number(indicator.getAttribute('data-number')),indicator.textContent || '',element.querySelector('small')?.textContent || '']);
+        rows.push([element.querySelector('span')?.textContent || '',{value:Number(indicator.getAttribute('data-number')),format:indicator.getAttribute('data-format') || 'number'},indicator.textContent || '',element.querySelector('small')?.textContent || '']);
       } else if (fields.length) {
         rows.push(fields.map(field=>field.textContent || ''));
       } else {
         for (const text of element.innerText.split('\n').filter(Boolean)) rows.push([text]);
+      }
+    }
+    if (tab==='overview' || tab==='workshop') {
+      const repair=tab==='workshop';
+      const showProfit=access.costs && access.financial && access.technicians;
+      rows.push(['Evolución por intervalo']);
+      rows.push(['Período',repair?'Cobrado':'Ingresos reconocidos',...(repair?['Reconocido']:showProfit?['Costos registrados']:[]),...(showProfit?['Utilidad registrada']:[])]);
+      for(const item of report.series) {
+        const values=repair ? [item.collectedRepairs,item.repairs,...(showProfit?[item.repairProfit]:[])] :
+          [combine(item.sales,item.repairs),...(showProfit?[item.cost,combine(item.salesProfit,item.repairProfit)]:[])];
+        rows.push([dateLabel(item.period.from)+' al '+dateLabel(item.period.to),...values.map(value=>kind==='xlsx'&&value!==null?{value,format:'money'}:format(value))]);
       }
     }
     setExporting(true);
@@ -160,7 +186,7 @@ function ReportContent({ report, tab, onTab }: { report:Report; tab:Tab; onTab:(
       const result=await permission.json() as { businessId?:number; error?:string };
       if (!permission.ok || result.businessId !== report.businessId) throw new Error(result.error || 'El negocio de la sesión cambió.');
       const { reportWorkbook, printReport } = await import('./business-report-export');
-      if (kind === 'pdf') printReport(section,rows);
+      if (kind === 'pdf') await printReport(section,rows,report.logo);
       else {
         const url=URL.createObjectURL(reportWorkbook(rows));
         const link=document.createElement('a');
@@ -207,8 +233,8 @@ function ReportContent({ report, tab, onTab }: { report:Report; tab:Tab; onTab:(
       <div className="business-report-grid">
         <Evolution series={report.series} costs={hasCosts && access.technicians}/>
         <Comparison title="Comparación con el período anterior" current={overview} previous={summarize(previous)}/>
-        <RowList title="Composición de ingresos cobrados" rows={[
-          {label:'Ventas de mercancía',value:format(sales.net)},{label:'Pagos netos de reparaciones',value:format(workshop.collected)},
+        <RowList donut title="Composición de ingresos cobrados" rows={[
+          {label:'Ventas de mercancía',value:format(sales.net),amount:sales.net},{label:'Pagos netos de reparaciones',value:format(workshop.collected),amount:workshop.collected},
         ]}/>
       </div>
       <p className="business-report-period">Período anterior equivalente del {dateLabel(periods.previous.from)} al {dateLabel(periods.previous.to)}.</p>
@@ -225,9 +251,9 @@ function ReportContent({ report, tab, onTab }: { report:Report; tab:Tab; onTab:(
         ] : []),
       ]}/>
       <div className="business-report-grid">
-        <RowList title="Cobros originales por medio de pago" rows={Object.entries(sales.byMethod).map(([label,value])=>({label,value:format(value)}))}/>
-        <RowList title="Productos más vendidos" rows={[...sales.products].sort((a,b)=>b.units-a.units).slice(0,10).map(item=>({label:item.name,value:number.format(item.units)+' uds'}))}/>
-        {hasCosts && <RowList title="Mayor utilidad en ventas originales" rows={sales.products.filter(item=>item.profit !== null).sort((a,b)=>(b.profit ?? 0)-(a.profit ?? 0)).slice(0,10).map(item=>({label:item.name,value:format(item.profit)}))}/>}
+        <RowList donut title="Cobros originales por medio de pago" rows={Object.entries(sales.byMethod).map(([label,value])=>({label,value:format(value),amount:value}))}/>
+        <RowList title="Productos más vendidos" rows={[...sales.products].sort((a,b)=>b.units-a.units).slice(0,10).map(item=>({label:item.name,value:number.format(item.units)+' uds',amount:item.units}))}/>
+        {hasCosts && <RowList title="Mayor utilidad en ventas originales" rows={sales.products.filter(item=>item.profit !== null).sort((a,b)=>(b.profit ?? 0)-(a.profit ?? 0)).slice(0,10).map(item=>({label:item.name,value:format(item.profit),amount:item.profit}))}/>}
       </div>
     </>}
     {tab === 'workshop' && <>
@@ -242,7 +268,7 @@ function ReportContent({ report, tab, onTab }: { report:Report; tab:Tab; onTab:(
         ...(access.technicians ? [{label:'Comisiones generadas',value:workshop.generatedCommission},{label:'Utilidad según costos registrados',value:workshop.profit}] : []),
       ]}/>
       <Evolution series={report.series} costs={hasCosts && access.technicians} workshop/>
-      <RowList title="Estado actual de las órdenes recibidas en el período" rows={Object.entries(workshop.stateCounts).map(([label,value])=>({label,value:number.format(value)}))}/>
+      <RowList donut title="Estado actual de las órdenes recibidas en el período" rows={Object.entries(workshop.stateCounts).map(([label,value])=>({label,value:number.format(value),amount:value}))}/>
     </>}
     {tab === 'stock' && <>
       <p className="business-report-period">Existencias actuales. La rotación utiliza las ventas del período seleccionado.</p>
@@ -255,22 +281,49 @@ function ReportContent({ report, tab, onTab }: { report:Report; tab:Tab; onTab:(
         {label:'Productos por reponer',value:inventory.low.length,type:'number'},
       ]}/>
       <div className="business-report-grid">
-        {hasCosts && <RowList title="Capital actual por categoría" rows={inventory.categories.map(item=>({label:item.name,value:format(item.value)}))}/>}
+        {hasCosts && <RowList title="Capital actual por categoría" rows={inventory.categories.map(item=>({label:item.name,value:format(item.value),amount:item.value}))}/>}
         <RowList title="Productos agotados" rows={inventory.depleted.map(item=>({label:item.name,value:'Agotado'}))}/>
         <RowList title="Existencias bajas" rows={inventory.low.map(item=>({label:item.name,value:number.format(item.stock ?? 0)+' uds'}))}/>
         <RowList title="Productos con menos unidades vendidas" rows={[...sales.products].sort((a,b)=>a.units-b.units).slice(0,10).map(item=>({label:item.name,value:number.format(item.units)+' uds'}))}/>
         <RowList title="Existencias sin ventas en el período" rows={inventory.idle.map(item=>({label:item.name,value:number.format(item.stock ?? 0)+' uds'}))}/>
       </div>
     </>}
-    {tab === 'technicians' && access.technicians && <div className="business-report-grid">
-      {technicians.length ? technicians.map(tech => <RowList key={tech.id} title={tech.name} rows={[
-        {label:'Reparaciones entregadas',value:format(tech.delivered,'number')},{label:'Ingresos netos reconocidos',value:format(tech.revenue)},
-        {label:'Comisión generada',value:format(tech.generated)},{label:'Pendiente de liquidar actual',value:format(tech.pending)},
-        {label:'Liquidaciones pagadas',value:format(tech.paid)},{label:'Liquidaciones recuperadas',value:format(tech.recovered)},
-        {label:'Ajustes de comisión',value:format(tech.adjusted)},{label:'Devoluciones netas',value:format(tech.refund)},
-        {label:'Tiempo promedio',value:format(tech.hours,'hours')},{label:'Utilidad según costos registrados',value:format(tech.profit)},
-      ]}/>) : <p className="business-report-state">Sin técnicos con actividad registrada.</p>}
-    </div>}
+    {tab === 'technicians' && access.technicians && <TechnicianReport technicians={technicians}/>}
     </div>
+  </>;
+}
+
+const technicianColumns = [
+  ['delivered','Entregadas','number'],['revenue','Ingresos','money'],['generated','Generadas','money'],
+  ['adjusted','Ajustes','money'],['paid','Pagadas','money'],['recovered','Recuperadas','money'],['pending','Pendientes','money'],
+] as const;
+function TechnicianReport({technicians}:{technicians:Report['technicians']}) {
+  const [query,setQuery] = useState('');
+  const [sort,setSort] = useState<typeof technicianColumns[number][0]>('generated');
+  const [ascending,setAscending] = useState(false);
+  const [selected,setSelected] = useState<string | number | null>(null);
+  const rows = technicians.filter(tech=>tech.name.toLocaleLowerCase('es').includes(query.trim().toLocaleLowerCase('es')))
+    .sort((a,b)=>(ascending?1:-1)*((a[sort] ?? -Infinity)-(b[sort] ?? -Infinity) || a.name.localeCompare(b.name,'es')));
+  const detail = rows.find(tech=>tech.id===selected);
+  return <>
+    <MetricCards metrics={technicianColumns.filter(([key])=>key!=='revenue').map(([key,label,type])=>({
+      label,value:combine(...technicians.map(tech=>tech[key])),type,
+      note:key==='pending'?'Saldo actual':'Total del período',
+    }))}/>
+    <section className="business-report-panel">
+      <h3>Comparativo por técnico</h3>
+      <label className="report-search">Buscar técnico <input value={query} onChange={event=>setQuery(event.target.value)} type="search"/></label>
+      {rows.length===0 ? <p>Sin técnicos para esta búsqueda.</p> : <div className="report-table-scroll"><table className="report-table">
+        <thead><tr data-export-row><th>Técnico</th>{technicianColumns.map(([key,label])=><th key={key} aria-sort={sort===key?(ascending?'ascending':'descending'):'none'}><button onClick={()=>{setAscending(sort===key?!ascending:false);setSort(key);}}>{label}</button></th>)}</tr></thead>
+        <tbody>{rows.map(tech=><tr key={tech.id} data-export-row><th scope="row"><button aria-pressed={selected===tech.id} onClick={()=>setSelected(selected===tech.id?null:tech.id)}>{tech.name}</button></th>{technicianColumns.map(([key,,type])=><td key={key} data-number={tech[key] ?? undefined} data-format={type}>{format(tech[key],type)}</td>)}</tr>)}</tbody>
+      </table></div>}
+    </section>
+    {detail && <>
+      <RowList title={detail.name} rows={[{label:'Tiempo promedio',value:format(detail.hours,'hours')},{label:'Utilidad según costos registrados',value:format(detail.profit)},{label:'Devoluciones netas',value:format(detail.refund)}]}/>
+      <section className="business-report-panel"><h3>Operaciones de {detail.name}</h3><div className="report-table-scroll"><table className="report-table">
+        <thead><tr data-export-row><th>Fecha</th><th>Operación</th><th>Referencia</th><th>Importe</th></tr></thead>
+        <tbody>{detail.operations.map((operation,index)=><tr key={index} data-export-row><td>{dateLabel(operation.day)}</td><td>{operation.label}</td><td>{operation.reference}</td><td data-number={operation.value ?? undefined} data-format="money">{format(operation.value)}</td></tr>)}</tbody>
+      </table></div>{!detail.operations.length && <p>Sin operaciones en el período.</p>}</section>
+    </>}
   </>;
 }

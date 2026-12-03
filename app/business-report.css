@@ -44,3 +44,25 @@
 .business-report-timeline-columns span:nth-child(2) { background:#82aaca; }
 .business-report-timeline-columns span:nth-child(3) { background:#debd78; }
 .business-report-timeline-columns span[data-negative="true"] { background:#ff9e9e; }
+.business-reports {gap:1.1rem}
+.business-reports-heading {padding:.9rem 1.15rem;border:1px solid #303a48;border-radius:.9rem;background:linear-gradient(110deg,#202d25,#14191f 68%)}
+.business-report-metrics article {min-height:0;padding:.75rem .9rem}
+.business-report-metrics article[data-primary=true] {border-color:#5d793b;background:linear-gradient(125deg,#242f23,#171e25)}
+.business-report-metrics article[data-primary=true] strong {font-size:clamp(1.4rem,2.4vw,2rem)}
+.business-report-metrics article[data-tone=gain] strong {color:#c0ec76}
+.business-report-metrics article[data-tone=warning] strong {color:#f6cb76}
+.business-report-metrics article[data-tone=loss] strong {color:#ffa5a5}
+.business-report-metrics article[data-tone=info] span {color:#b6d0eb}
+.report-key {display:inline-block;width:.6rem;height:.6rem;border-radius:50%;margin-right:.4rem}
+.report-donut {width:7rem;aspect-ratio:1;margin:.65rem auto 1rem;border-radius:50%;position:relative}
+.report-donut::after {content:"";position:absolute;inset:24%;background:#151b24;border-radius:50%}
+.report-rank {display:block;height:.3rem;margin-top:.35rem;background:#a9e622;border-radius:1rem}
+.report-axis,.report-series-key {display:flex;justify-content:space-between;gap:.5rem;flex-wrap:wrap;font-size:.75rem;color:#c2cddd}
+.business-report-timeline-columns {position:relative;background:linear-gradient(to top,transparent calc(var(--zero) - 1px),#66778b var(--zero),transparent calc(var(--zero) + 1px))}
+.business-report-timeline-columns span {position:absolute;width:27%}
+.report-table-scroll {overflow:auto;margin-top:.65rem}
+.report-table {width:100%;border-collapse:collapse;font-size:.85rem;white-space:nowrap}
+.report-table :is(th,td) {padding:.55rem .65rem;border-bottom:1px solid #313a47;text-align:left}
+.report-table tbody td {font-variant-numeric:tabular-nums}
+.report-table button {text-decoration:underline;text-underline-offset:.2rem;color:#d2ed9a}
+.report-search input {margin-left:.5rem;border:1px solid #53647a;border-radius:.4rem;padding:.25rem .5rem;max-width:100%}

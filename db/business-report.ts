@@ -1,3 +1,4 @@
+import { receiptSettings } from '@/app/receipt-settings';
 import { serviceDay } from '@/app/service-time';
 
 export type ReportPeriod = { from: string; to: string };
@@ -32,6 +33,7 @@ export const measured = (value: unknown): number | null => {
 };
 
 type ServiceOrder = {
+  order_number: string;
   id: string;
   status: string;
   final_total: number | null;
@@ -268,7 +270,7 @@ export async function readBusinessReport(db: typeof env.DB, businessId: number, 
   const [state, orders, payments, returns, voidStock, settlements, recoveries, unavailable] = await Promise.all([
     db.prepare(`SELECT s.sales,s.products,s.receipt_settings,b.name FROM pos_business_state s JOIN pos_businesses b ON b.id=s.business_id
       WHERE s.business_id=?`).bind(businessId).first<{ sales: string; products: string; receipt_settings: string; name: string }>(),
-    db.prepare(`SELECT o.id,o.status,o.final_total,o.estimated_total,o.parts_cost,o.created_at,o.delivered_at,o.repair_completed_at,
+    db.prepare(`SELECT o.id,o.order_number,o.status,o.final_total,o.estimated_total,o.parts_cost,o.created_at,o.delivered_at,o.repair_completed_at,
       o.commission_settled_at,o.commission_status,o.commission_amount,o.technician_name,o.technician_user_id,
       COALESCE(r.total,0) AS commission_deltas,COALESCE(p.total,0) AS paid,
       COALESCE(r.before_delivery_refund,0) AS before_delivery_refund,
@@ -296,13 +298,13 @@ export async function readBusinessReport(db: typeof env.DB, businessId: number, 
       WHERE r.business_id=? AND ${bogotaDate('r.created_at')} BETWEEN ?::date AND ?::date`).bind(businessId,oldest,newest).all<ReportReturn>(),
     db.prepare(`SELECT request_id,created_at,after_stock-before_stock AS quantity FROM pos_inventory_adjustments
       WHERE business_id=? AND kind='Anulación' AND request_id LIKE 'void:%' AND ${bogotaDate('created_at')} BETWEEN ?::date AND ?::date`).bind(businessId,oldest,newest).all<VoidStock>(),
-    db.prepare(`SELECT technician_id,technician_name,total,${bogotaDate('paid_at')}::text AS day
+    db.prepare(`SELECT id AS reference,technician_id,technician_name,total,${bogotaDate('paid_at')}::text AS day
       FROM pos_technician_settlements WHERE business_id=? AND paid_at IS NOT NULL AND ${bogotaDate('paid_at')} BETWEEN ?::date AND ?::date`)
-      .bind(businessId,oldest,newest).all<DayAmount & { technician_id: number; technician_name: string }>(),
-    db.prepare(`SELECT s.technician_id,s.technician_name,c.amount AS total,${bogotaDate('c.created_at')}::text AS day
+      .bind(businessId,oldest,newest).all<DayAmount & { technician_id: number; technician_name: string; reference: number }>(),
+    db.prepare(`SELECT c.id AS reference,s.technician_id,s.technician_name,c.amount AS total,${bogotaDate('c.created_at')}::text AS day
       FROM pos_technician_settlement_compensations c JOIN pos_technician_settlements s ON s.business_id=c.business_id AND s.id=c.settlement_id
       WHERE c.business_id=? AND ${bogotaDate('c.created_at')} BETWEEN ?::date AND ?::date`)
-      .bind(businessId,oldest,newest).all<DayAmount & { technician_id: number; technician_name: string }>(),
+      .bind(businessId,oldest,newest).all<DayAmount & { technician_id: number; technician_name: string; reference: number }>(),
     db.prepare("SELECT COUNT(*) AS total FROM pos_inventory_units WHERE business_id=? AND status='returned'")
       .bind(businessId).first<{ total:number }>(),
   ]);
@@ -351,10 +353,10 @@ export async function readBusinessReport(db: typeof env.DB, businessId: number, 
     series.push({ period, ...byPeriod(period) });
   }
   const inventory = inventoryMetrics(products, current.merchandise.products);
-  const technicianGroups = new Map<string, { name: string; orders: typeof orders.results; paid: number; recovered: number }>();
+  const technicianGroups = new Map<string, { name: string; orders: typeof orders.results; paid: number; recovered: number; operations: {day:string;label:string;reference:string;value:number|null}[] }>();
   const addTechnician = (id: number, name: string) => {
     const key = String(id);
-    const group = technicianGroups.get(key) || { name, orders: [], paid: 0, recovered: 0 };
+    const group = technicianGroups.get(key) || { name, orders: [], paid: 0, recovered: 0, operations: [] };
     technicianGroups.set(key, group);
     return group;
   };
@@ -363,10 +365,18 @@ export async function readBusinessReport(db: typeof env.DB, businessId: number, 
       if (order.technician_user_id) addTechnician(order.technician_user_id,order.technician_name).orders.push(order);
     }
     for (const row of settlements.results) {
-      if (inPeriod(row.day,periods.current)) addTechnician(row.technician_id,row.technician_name).paid += amount(row.total);
+      if (inPeriod(row.day,periods.current)) {
+        const group = addTechnician(row.technician_id,row.technician_name);
+        group.paid += amount(row.total);
+        group.operations.push({day:row.day,label:"Liquidación pagada",reference:String(row.reference),value:amount(row.total)});
+      }
     }
     for (const row of recoveries.results) {
-      if (inPeriod(row.day,periods.current)) addTechnician(row.technician_id,row.technician_name).recovered += amount(row.total);
+      if (inPeriod(row.day,periods.current)) {
+        const group = addTechnician(row.technician_id,row.technician_name);
+        group.recovered += amount(row.total);
+        group.operations.push({day:row.day,label:"Recuperación",reference:String(row.reference),value:amount(row.total)});
+      }
     }
   }
   const returnByOrder = new Map<string, ReportReturn[]>();
@@ -385,7 +395,15 @@ export async function readBusinessReport(db: typeof env.DB, businessId: number, 
       commissionAdjustment: sum(adjustments, row => amount(row.commission_delta)),
       ...recognitionAdjustments(adjustments),
     });
-    return { id: group.orders[0]?.technician_user_id ?? group.name, name: group.name, delivered: metrics.delivered, revenue: metrics.credited, generated: metrics.generatedCommission,
+    const operations = [
+      ...group.operations,
+      ...group.orders.filter(order=>inPeriod(order.commissionDay ?? '',periods.current)).map(order=>({
+        day:order.commissionDay ?? '',label:'Comisión generada',reference:order.order_number,
+        value:measured(order.commission_amount) === null ? null : amount(order.commission_amount)-amount(order.commission_deltas),
+      })),
+      ...adjustments.map(row=>({day:operationDay(row.created_at),label:'Ajuste de comisión',reference:row.source_number,value:amount(row.commission_delta)})),
+    ].sort((a,b)=>b.day.localeCompare(a.day));
+    return { operations, id: group.orders[0]?.technician_user_id ?? group.name, name: group.name, delivered: metrics.delivered, revenue: metrics.credited, generated: metrics.generatedCommission,
       pending: sum(group.orders.filter(order => order.commission_status === 'pending'), order => amount(order.commission_amount)),
       paid: group.paid, recovered: group.recovered, adjusted: metrics.commissionAdjustment,
       refund: metrics.refundablePaid, hours: metrics.averageHours, samples: metrics.repairTimeSamples, profit: metrics.profit };
@@ -409,7 +427,7 @@ export async function readBusinessReport(db: typeof env.DB, businessId: number, 
       commissionAdjustment: access.technicians ? workshop.commissionAdjustment : null,
       outstanding: access.financial ? workshop.outstanding : null },
   });
-  return { businessId, projection: hideCosts || !access.technicians ? null : {
+  return { businessId, logo:access.export ? receiptSettings(JSON.parse(state?.receipt_settings || "{}")).logo : "", projection: hideCosts || !access.technicians ? null : {
       value: projectable.length ? sum(projectable,amount) : null,
       eligible:projectable.length,total:openOrders.length,
     }, business: (state?.receipt_settings ? JSON.parse(state.receipt_settings).businessName : '') || state?.name || 'DTC Stage', generatedAt: new Date().toISOString(), periods, access,
