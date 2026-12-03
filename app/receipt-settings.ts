@@ -4,6 +4,9 @@ export type ReceiptSettings = {
   address: string;
   thankYou: string;
   warranty: string;
+  repairWarranty: string;
+  email: string;
+  taxId: string;
   cashCalculator: boolean;
   blindCashClose: boolean;
   restrictPriceEdits: boolean;
@@ -19,6 +22,9 @@ export const DEFAULT_RECEIPT_SETTINGS: ReceiptSettings = {
   address: 'Carrera 13 # 72-71',
   thankYou: 'Gracias por su compra',
   warranty: '',
+  repairWarranty: '',
+  email: '',
+  taxId: '',
   cashCalculator: false,
   blindCashClose: true,
   restrictPriceEdits: false,
@@ -36,6 +42,9 @@ export function receiptSettings(value: unknown): ReceiptSettings {
     address: String(source.address ?? DEFAULT_RECEIPT_SETTINGS.address).trim(),
     thankYou: String(source.thankYou ?? DEFAULT_RECEIPT_SETTINGS.thankYou).trim() || DEFAULT_RECEIPT_SETTINGS.thankYou,
     warranty: String(source.warranty ?? '').trim(),
+    repairWarranty: String(source.repairWarranty ?? source.warranty ?? '').trim().slice(0,4000),
+    email: typeof source.email==='string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(source.email.trim()) ? source.email.trim().slice(0,254) : '',
+    taxId: String(source.taxId ?? '').trim().slice(0,40),
     cashCalculator: source.cashCalculator === true,
     blindCashClose: source.blindCashClose !== false,
     restrictPriceEdits: source.restrictPriceEdits === true,

@@ -385,7 +385,7 @@ export function PointOfSale({ cashOpen, canSeeCosts, canAdjustPrice = true, prod
             <header className="thermal-receipt-header">
               {receipt.logo && <img className="pos-receipt-logo" src={receipt.logo} alt="" />}
               <b>{receipt.businessName}</b>
-              {(receipt.address || receipt.phone) && <div className="thermal-receipt-business">{receipt.address && <span>{receipt.address}</span>}{receipt.phone && <span>Tel. {receipt.phone}</span>}</div>}
+              {(receipt.address || receipt.phone || receipt.email || receipt.taxId) && <div className="thermal-receipt-business">{receipt.address && <span>{receipt.address}</span>}{receipt.phone && <span>Tel. {receipt.phone}</span>}{receipt.email && <span>{receipt.email}</span>}{receipt.taxId && <span>NIT {receipt.taxId}</span>}</div>}
               <h2>Comprobante de venta</h2>
               {lastReceipt.number && <p>{lastReceipt.number}</p>}
             </header>

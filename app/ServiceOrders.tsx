@@ -2324,7 +2324,7 @@ function ServiceReceipt({ order, settings, copy }: any) {
               <b>CONDICIONES DE RECEPCIÓN Y GARANTÍA</b>
               <ol>
                 <li>Pasados 60 días, no se asumirá responsabilidad por equipos no reclamados.</li>
-                <li>Las garantías explicadas por el personal no cubren golpes ni humedad, sin importar la reparación realizada.</li>
+                <li>{settings.repairWarranty || "Las garantías explicadas por el personal no cubren golpes ni humedad, sin importar la reparación realizada."}</li>
                 <li>Ningún equipo será entregado sin este recibo o sin el documento del cliente dejado en el establecimiento.</li>
                 <li>Los datos personales se tratan conforme a la Ley 1581 de 2012.</li>
               </ol>
