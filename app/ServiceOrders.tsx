@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Banknote,
   CalendarDays,
@@ -32,10 +32,15 @@ const moneyInput = (value: string | number) => {
 };
 export const SERVICE_STATUSES = [
   'Recibido',
+  'En diagnóstico',
+  'Esperando autorización del cliente',
+  'En reparación',
+  'Esperando repuesto',
   'Esperando respuesta del cliente',
   'Reparado / listo para entregar',
   'Entregado',
   'Sin reparación',
+  'Cancelado',
 ];
 const CLOSED_STATUSES = ['Entregado', 'Cancelado', 'Sin reparación'];
 const HISTORY_STATUSES = [...CLOSED_STATUSES, 'Reparado / listo para entregar'];
@@ -132,12 +137,12 @@ export function ServiceOrders({
     [managementLookupOpen, setManagementLookupOpen] = useState(false),
     [autoPrintOrderId, setAutoPrintOrderId] = useState<number | null>(null);
   const [technicians, setTechnicians] = useState<any[]>([]);
-  const [todayCommission, setTodayCommission] = useState<any>({
-    total: 0,
-    pending: 0,
-    paid: 0,
-    orders_count: 0,
-  });
+  const [technicianFilter, setTechnicianFilter] = useState('');
+  const [agendaWeek, setAgendaWeek] = useState(false);
+  const paymentRequest = useRef<{ key: string; id: string } | null>(null);
+  const paymentInFlight = useRef(false);
+  const creatingRequest = useRef(false);
+  const creationId = useRef<string | null>(null);
   const load = async () => {
     setLoading(true);
     try {
@@ -146,6 +151,7 @@ export function ServiceOrders({
         search,
         status,
       });
+      if (date) { q.set('from', date); q.set('to', date); }
       const response = await fetch(`/api/auth?${q}`, { cache: 'no-store' });
       const data: any = await response.json();
       if (!response.ok) throw new Error(data.error);
@@ -172,43 +178,27 @@ export function ServiceOrders({
     return () => window.clearTimeout(timer);
   }, [search, status, date]);
   useEffect(() => {
-    if (!date) return;
-    fetch(
-      `/api/auth?resource=service-orders&search=${encodeURIComponent(search)}&status=${encodeURIComponent(status)}&from=${date}&to=${date}`,
-      { cache: 'no-store' },
-    )
-      .then((r) => r.json())
-      .then((data) => {
-        if (Array.isArray(data.orders)) setOrders(data.orders);
-      })
-      .catch(() => {});
-  }, [date]);
-  useEffect(() => {
     fetch('/api/auth?resource=service-technicians', { cache: 'no-store' })
       .then((r) => r.json())
       .then((data) => setTechnicians(data.technicians || []))
       .catch(() => {});
   }, []);
-  useEffect(() => {
-    fetch('/api/auth?resource=my-service-commission', { cache: 'no-store' })
-      .then((r) => r.json())
-      .then((data) => data.summary && setTodayCommission(data.summary))
-      .catch(() => {});
-  }, [orders]);
   const create = async () => {
+    if (creatingRequest.current) return;
     if (!String(form.customerDocument || '').trim()) {
       setFormError('Escribe el documento o cédula del cliente para poder crear la orden.');
       return;
     }
     setFormError('');
     setBusy(true);
-    const clientId = crypto.randomUUID?.() || `${Date.now()}-${Math.random()}`;
+    creatingRequest.current = true;
+    const clientId = creationId.current ??= crypto.randomUUID?.() || `${Date.now()}-${Math.random()}`;
     const payload = { action: 'create-service-order', clientId, ...form };
     try {
       const data = await api(payload);
       if ('cashShift' in data) onCashShift(data.cashShift);
       onNotice(
-        `Orden ${data.order.order_number} creada correctamente. Preparando las dos copias…`,
+        `Orden ${data.order.order_number} creada correctamente.`,
       );
       setCreating(false);
       setForm(emptyForm);
@@ -217,9 +207,9 @@ export function ServiceOrders({
         refreshed?.find((o: any) => Number(o.id) === Number(data.order.id)) ||
         null;
       setSelected(createdOrder);
-      if (createdOrder) setAutoPrintOrderId(Number(createdOrder.id));
+      if (createdOrder && form.printReceipt) setAutoPrintOrderId(Number(createdOrder.id));
     } catch (error: any) {
-      if (!navigator.onLine || String(error.message).includes('fetch')) {
+      if (!form.devicePassword && (!navigator.onLine || String(error.message).includes('fetch'))) {
         const queued = [...local<any[]>(ORDERS_QUEUE, []), payload];
         saveLocal(ORDERS_QUEUE, queued);
         const temporary = {
@@ -246,8 +236,9 @@ export function ServiceOrders({
         onNotice(
           'Orden guardada sin conexión. Se sincronizará al recuperar internet.',
         );
-      } else onNotice(error.message);
+      } else setFormError(error.message || "No se pudo guardar la orden.");
     } finally {
+      creatingRequest.current = false;
       setBusy(false);
     }
   };
@@ -341,17 +332,24 @@ export function ServiceOrders({
     if (!selected || amount <= 0)
       return onNotice('Ingresa un valor de pago válido.');
     const selectedId = Number(selected.id);
-    const kind = selected.status === 'Entregado' ? 'Saldo' : 'Anticipo';
+    const kind = amount === Number(selected.final_total || 0) - Number(selected.paid_total || 0) ? 'Saldo' : 'Anticipo';
+    if (paymentInFlight.current) return;
+    const key = JSON.stringify([selectedId,amount,paymentMethod,kind]);
+    if (paymentRequest.current?.key !== key) paymentRequest.current = {key,id:crypto.randomUUID()};
+    const requestId = paymentRequest.current.id;
+    paymentInFlight.current = true;
     setBusy(true);
     try {
       const data = await api({
         action: 'add-service-payment',
+        requestId,
         orderId: selected.id,
         amount,
         paymentMethod,
         kind,
       });
       onCashShift(data.cashShift);
+      paymentRequest.current = null;
       setPaymentModal(false);
       const refreshed = await load();
       const updatedOrder = refreshed.find(
@@ -367,10 +365,12 @@ export function ServiceOrders({
     } catch (error: any) {
       onNotice(error.message);
     } finally {
+      paymentInFlight.current = false;
       setBusy(false);
     }
   };
   const openCreate = () => {
+    creationId.current = null;
     setFormError('');
     setCreating(true);
   };
@@ -384,6 +384,7 @@ export function ServiceOrders({
           !CLOSED_STATUSES.includes(order.status) &&
           order.status !== 'Reparado / listo para entregar',
       ).length,
+      overdue: orders.filter(order => order.estimated_delivery_at && !CLOSED_STATUSES.includes(order.status) && new Date(order.estimated_delivery_at).getTime() < Date.now()).length,
       ready: orders.filter(
         (order) => order.status === 'Reparado / listo para entregar',
       ).length,
@@ -417,15 +418,16 @@ export function ServiceOrders({
         .filter(
           (order) =>
             order.estimated_delivery_at &&
-            !CLOSED_STATUSES.includes(order.status) &&
-            String(order.estimated_delivery_at).slice(0, 10) === agendaDate,
+            (agendaWeek
+              ? String(order.estimated_delivery_at).slice(0, 10) >= todayISO() && String(order.estimated_delivery_at).slice(0, 10) <= offsetISO(6)
+              : String(order.estimated_delivery_at).slice(0, 10) === agendaDate),
         )
         .sort((a, b) =>
           String(a.estimated_delivery_at).localeCompare(
             String(b.estimated_delivery_at),
           ),
         ),
-    [orders, agendaDate],
+    [orders, agendaDate, agendaWeek],
   );
   const visibleOrders =
     listMode === 'history'
@@ -469,9 +471,9 @@ export function ServiceOrders({
                 order.created_at
               : order.created_at,
         ).slice(0, 10);
-        return matchesSearch && matchesStatus && (listMode === 'agenda' || !date || orderDate === date);
+        return matchesSearch && matchesStatus && (!technicianFilter || String(order.technician_user_id) === technicianFilter) && (listMode === 'agenda' || !date || orderDate === date);
       }),
-    [visibleOrders, normalizedSearch, status, date, listMode],
+    [visibleOrders, normalizedSearch, status, date, listMode, technicianFilter],
   );
   const workspaceCopy = {
     all: {
@@ -518,6 +520,7 @@ export function ServiceOrders({
             cada cambio.
           </p>
         </div>
+        <Button className="service-main-action" onClick={openCreate}><Plus /> Nueva orden</Button>
       </header>
       <div className="service-metrics">
         <article>
@@ -533,35 +536,27 @@ export function ServiceOrders({
           <span>Listas para entregar</span>
         </article>
         <article>
-          <b>{money.format(Number(todayCommission.total || 0))}</b>
-          <span>
-            {isOwner ? 'Comisiones generadas hoy' : 'Mi comisión de hoy'} ·{' '}
-            {Number(todayCommission.orders_count || 0)} órdenes
-          </span>
+          <b>{counts.overdue}</b>
+          <span>Entregas atrasadas</span>
         </article>
       </div>
       <section className="service-workflow" aria-label="Flujo de órdenes de servicio">
-        <button className="service-workflow-card service-workflow-card-intake" onClick={openCreate}>
-          <span className="service-workflow-icon"><Plus /></span>
-          <span><b>1. Ingreso de órdenes</b><small>Registra un equipo nuevo</small></span>
-        </button>
-        <button className={`service-workflow-card service-workflow-card-workshop ${listMode === 'workshop' ? 'is-active' : ''}`} onClick={() => { setListMode('workshop'); document.getElementById('service-workshop')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }}>
-          <span className="service-workflow-icon"><Wrench /></span>
-          <span><b>2. Órdenes dentro</b><small>{counts.workshop} en taller</small></span>
-        </button>
         <button className="service-workflow-card service-workflow-card-management" onClick={openManagementLookup}>
           <span className="service-workflow-icon"><ClipboardCheck /></span>
-          <span><b>3. Gestionar orden</b><small>Actualiza estado o finaliza la reparación</small></span>
+          <span><b>Gestionar orden</b><small>Actualiza estado o finaliza la reparación</small></span>
         </button>
         <button className={`service-workflow-card service-workflow-card-agenda ${listMode === 'agenda' ? 'is-active' : ''}`} onClick={() => { setListMode('agenda'); setStatus(''); setDate(''); document.getElementById('service-workshop')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }}>
           <span className="service-workflow-icon"><CalendarDays /></span>
-          <span><b>4. Agenda técnica</b><small>Programación por fecha y hora</small></span>
+          <span><b>Agenda técnica</b><small>Programación por fecha y hora</small></span>
         </button>
       </section>
       {listMode === 'agenda' ? (
         <AgendaBoard
           date={agendaDate}
-          setDate={setAgendaDate}
+          setDate={(day: string) => { setAgendaWeek(false); setAgendaDate(day); }}
+          week={agendaWeek}
+          openWeek={() => setAgendaWeek(true)}
+          technicianSelect={<select aria-label="Filtrar por técnico" value={technicianFilter} onChange={event => setTechnicianFilter(event.target.value)}><option value="">Todos los técnicos</option>{technicians.map(person => <option key={person.id} value={person.id}>{person.name}</option>)}</select>}
           search={search}
           setSearch={setSearch}
           loading={loading}
@@ -630,9 +625,11 @@ export function ServiceOrders({
             onChange={(event) => setDate(event.target.value)}
           />
         </label>
+        <select aria-label="Filtrar por técnico" value={technicianFilter} onChange={event => setTechnicianFilter(event.target.value)}><option value="">Todos los técnicos</option>{technicians.map(person => <option key={person.id} value={person.id}>{person.name}</option>)}</select>
         <Button
           variant="outline"
           onClick={() => {
+            setTechnicianFilter('');
             setDate('');
             setStatus('');
             setSearch('');
@@ -655,7 +652,7 @@ export function ServiceOrders({
         </div>
       ) : (
         <div className="service-empty workflow-state">
-          {!orders.length && listMode === 'all' && !search && !status && !date ? <><p>Aún no hay órdenes de servicio. Registra el primer equipo para empezar.</p><Button onClick={openCreate}>Nueva orden</Button></> : <p>{listMode === 'all'
+          {!orders.length && listMode === 'all' && !search && !status && !date ? <p>Aún no hay órdenes de servicio. Usa «Nueva orden» para registrar el primer equipo.</p> : <p>{listMode === 'all'
             ? 'No hay órdenes registradas con este filtro.'
             : listMode === 'history'
             ? 'No hay órdenes finalizadas con este filtro.'
@@ -689,6 +686,7 @@ export function ServiceOrders({
       )}
       {paymentModal && selected && (
         <PaymentModal
+          order={selected}
           close={() => setPaymentModal(false)}
           save={addPayment}
           busy={busy}
@@ -720,6 +718,7 @@ export function ServiceOrders({
       {selected && (
         <ServiceDetail
           order={selected}
+          onRescheduled={() => void load()}
           receiptSettings={receiptSettings}
           close={() => { setSelected(null); setStockPartsOpen(false); }}
           requestStatus={setStatusModal}
@@ -734,8 +733,8 @@ export function ServiceOrders({
   );
 }
 
-function AgendaBoard({ date, setDate, search, setSearch, loading, orders, open }: any) {
-  const label = date
+function AgendaBoard({ date, setDate, week, openWeek, technicianSelect, search, setSearch, loading, orders, open }: any) {
+  const label = week ? "Próximos siete días" : date
     ? new Intl.DateTimeFormat('es-CO', {
         weekday: 'long',
         day: 'numeric',
@@ -757,8 +756,9 @@ function AgendaBoard({ date, setDate, search, setSearch, loading, orders, open }
       </header>
       <div className="service-agenda-tools">
         <div className="service-agenda-days" aria-label="Seleccionar fecha de agenda">
-          <button className={date === todayISO() ? 'is-active' : ''} onClick={() => setDate(todayISO())}>Hoy</button>
-          <button className={date === offsetISO(1) ? 'is-active' : ''} onClick={() => setDate(offsetISO(1))}>Mañana</button>
+          <button className={!week && date === todayISO() ? 'is-active' : ''} onClick={() => setDate(todayISO())}>Hoy</button>
+          <button className={!week && date === offsetISO(1) ? 'is-active' : ''} onClick={() => setDate(offsetISO(1))}>Mañana</button>
+          <button className={week ? 'is-active' : ''} onClick={openWeek}>Semana</button>
           <label>
             <CalendarDays />
             <span>{label}</span>
@@ -774,9 +774,10 @@ function AgendaBoard({ date, setDate, search, setSearch, loading, orders, open }
           />
         </label>
       </div>
+      <div className="service-toolbar">{technicianSelect}</div>
       <div className="service-agenda-day">
         <div>
-          <span>AGENDA DEL DÍA</span>
+          <span>{week ? 'AGENDA SEMANAL' : 'AGENDA DEL DÍA'}</span>
           <h4>{label}</h4>
         </div>
         <small>La hora se toma de la fecha prometida en la orden.</small>
@@ -790,6 +791,7 @@ function AgendaBoard({ date, setDate, search, setSearch, loading, orders, open }
                 <div className="service-agenda-time">
                   <Clock />
                   <b>{promised.toLocaleTimeString('es-CO', { hour: 'numeric', minute: '2-digit' })}</b>
+                  {week && <small>{promised.toLocaleDateString('es-CO')}</small>}
                 </div>
                 <div className="service-agenda-line" />
                 <div className="service-agenda-device">
@@ -1190,6 +1192,13 @@ function DeviceMemoryField({
 function ServiceForm({ form, setForm, orders, close, save, busy, formError, clearFormError }: any) {
   const brands = useMemo(() => rememberedDeviceValues(orders, 'device_brand'), [orders]);
   const models = useMemo(() => rememberedDeviceValues(orders, 'device_model'), [orders]);
+  const digits = (value: unknown) => String(value || '').replace(/[^0-9]/g, '');
+  const document = digits(form.customerDocument);
+  const phone = digits(form.customerPhone);
+  const matchingCustomer = orders.find((order: any) =>
+    (document.length >= 5 && digits(order.customer_document) === document) ||
+    (!document && phone.length >= 7 && digits(order.customer_phone) === phone),
+  );
   const formatMoneyInput = (value: any) =>
     value
       ? `$ ${Number(String(value).replace(/\D/g, '')).toLocaleString('es-CO')}`
@@ -1246,13 +1255,13 @@ function ServiceForm({ form, setForm, orders, close, save, busy, formError, clea
         if (event.target === event.currentTarget) close();
       }}
     >
-      <section className="service-modal">
+      <section className="service-modal service-intake-modal" role="dialog" aria-modal="true" aria-labelledby="service-intake-title">
         <header>
           <div>
-            <h3>Nueva orden de servicio</h3>
+            <h3 id="service-intake-title">Nueva orden de servicio</h3>
             <p>Registra exactamente cómo se recibe el equipo.</p>
           </div>
-          <button onClick={close}>
+          <button type="button" aria-label="Cerrar" onClick={close}>
             <X />
           </button>
         </header>
@@ -1261,6 +1270,15 @@ function ServiceForm({ form, setForm, orders, close, save, busy, formError, clea
           {field('customerName', 'Nombre completo', 'Ej. Laura Gómez', true)}
           {field('customerPhone', 'Teléfono', 'Ej. 315 000 0000', true)}
           {field('customerDocument', 'Documento', 'Ej. 1000000000', true)}
+          {matchingCustomer && <Button type="button" variant="outline" onClick={() => {
+            clearFormError?.();
+            setForm({
+              ...form,
+              customerName: matchingCustomer.customer_name,
+              customerPhone: matchingCustomer.customer_phone,
+              customerDocument: matchingCustomer.customer_document,
+            });
+          }}>Usar datos de {matchingCustomer.customer_name}</Button>}
           {formError && <p className="service-form-error" role="alert">{formError}</p>}
           <span />
           <h4>Equipo</h4>
@@ -1288,7 +1306,7 @@ function ServiceForm({ form, setForm, orders, close, save, busy, formError, clea
             setForm={setForm}
           />
           {field('deviceIdentifier', 'IMEI o serial', 'Opcional')}
-          {field('devicePassword', 'Clave, patrón o contraseña', 'Opcional')}
+          {field('devicePassword', 'Clave, patrón o contraseña', 'Opcional', false, 'password')}
           {area('accessories', 'Accesorios recibidos', 'Cargador, funda, SIM…')}
           {area(
             'physicalCondition',
@@ -1308,7 +1326,7 @@ function ServiceForm({ form, setForm, orders, close, save, busy, formError, clea
           {field(
             'estimatedTotal',
             'Valor estimado ($)',
-            'Ej. 500.000',
+            'Déjalo vacío si aún no se ha cotizado',
             false,
             'number',
           )}
@@ -1331,7 +1349,7 @@ function ServiceForm({ form, setForm, orders, close, save, busy, formError, clea
               placeholder="Opcional"
             />
           </label>
-          <label>
+          {Number(form.initialPayment) > 0 && <label>
             Medio de pago
             <select
               value={form.initialPaymentMethod || 'Efectivo'}
@@ -1343,7 +1361,7 @@ function ServiceForm({ form, setForm, orders, close, save, busy, formError, clea
               <option>Tarjeta</option>
               <option>Transferencia</option>
             </select>
-          </label>
+          </label>}
           <ModernDateTimeField
             label="Fecha y hora prometida"
             value={form.estimatedDeliveryAt || ''}
@@ -1352,6 +1370,10 @@ function ServiceForm({ form, setForm, orders, close, save, busy, formError, clea
             }
           />
           {area('notes', 'Observaciones internas', 'Información adicional')}
+          <label className="service-wide service-payment-print-option">
+            <Switch checked={Boolean(form.printReceipt)} onCheckedChange={printReceipt => setForm({ ...form, printReceipt })} />
+            <span>Imprimir dos copias al guardar</span>
+          </label>
         </div>
         <footer>
           <Button
@@ -1362,7 +1384,7 @@ function ServiceForm({ form, setForm, orders, close, save, busy, formError, clea
             Cancelar
           </Button>
           <Button disabled={busy} onClick={save}>
-            {busy ? 'Guardando…' : 'Crear orden e imprimir 2 copias'}
+            {busy ? 'Guardando…' : form.printReceipt ? 'Crear e imprimir' : 'Crear orden'}
           </Button>
         </footer>
       </section>
@@ -1432,7 +1454,10 @@ function ModernDateTimeField({ label, value, onChange }: any) {
   );
 }
 
-function PaymentModal({ close, save, busy }: any) {
+function PaymentModal({ order, close, save, busy }: any) {
+  const total = Number(order.final_total || order.estimated_total || 0);
+  const paid = Number(order.paid_total || 0);
+  const balance = Math.max(0, total - paid);
   const [amount, setAmount] = useState(''),
     [method, setMethod] = useState('Efectivo'),
     [printReceipt, setPrintReceipt] = useState(true);
@@ -1447,7 +1472,7 @@ function PaymentModal({ close, save, busy }: any) {
         <header>
           <div>
             <h3>Registrar pago</h3>
-            <p>Ingresa el pago recibido por la reparación.</p>
+            <p>Valor {total ? money.format(total) : 'Por cotizar'} · Abonado {money.format(paid)}{total > 0 && ` · Saldo ${money.format(balance)}`}</p>
           </div>
           <button onClick={close}>
             <X />
@@ -1464,6 +1489,7 @@ function PaymentModal({ close, save, busy }: any) {
               placeholder="Ej. 50.000"
             />
           </label>
+          {balance > 0 && <Button type="button" variant="outline" onClick={() => setAmount(String(balance))}>Usar saldo completo</Button>}
           <label className="service-wide">
             Medio de pago
             <select value={method} onChange={(e) => setMethod(e.target.value)}>
@@ -1906,10 +1932,13 @@ function ServiceDetail({
   openPayment,
   openProcess,
   openStockParts,
+  onRescheduled,
   busy,
   isOwner,
   showActions = true,
 }: any) {
+  const [tab, setTab] = useState('Resumen');
+  const tabs = ['Resumen', 'Reparación', 'Repuestos y costos', 'Pagos', 'Historial'];
   const paid = Number(order.paid_total || 0),
     total = Number(order.final_total || order.estimated_total || 0),
     balance = Math.max(0, total - paid),
@@ -1936,11 +1965,22 @@ function ServiceDetail({
               {order.device_brand} {order.device_model} · {order.customer_name}
             </p>
           </div>
-          <button className="print-hide" onClick={close}>
+          <button className="print-hide" aria-label="Cerrar detalle" onClick={close}>
             <X />
           </button>
         </header>
-        <div className="service-detail-grid">
+        <div className="service-detail-navigation print-hide">
+          <div className="service-finance service-detail-totals">
+            <p><span>{Number(order.final_total) > 0 ? 'Valor final' : 'Valor estimado'}</span><b>{total > 0 ? money.format(total) : 'Por cotizar'}</b></p>
+            <p><span>Abonado</span><b>{money.format(paid)}</b></p>
+            <p><span>Saldo pendiente</span><b>{total > 0 ? money.format(balance) : 'Por cotizar'}</b></p>
+          </div>
+          <nav aria-label="Secciones de la orden" className="service-detail-tabs">
+            {tabs.map(item => <Button key={item} type="button" variant="outline" aria-pressed={tab === item} onClick={() => setTab(item)}>{item}</Button>)}
+          </nav>
+        </div>
+        <div className="service-detail-content print-hide">
+          {tab === 'Resumen' && <>        <div className="service-detail-grid">
           <article>
             <small>Cliente</small>
             <b>{order.customer_name}</b>
@@ -1956,10 +1996,9 @@ function ServiceDetail({
             </b>
             <p>{order.device_identifier || 'Sin IMEI o serial'}</p>
           </article>
-          <article>
-            <small>Clave de acceso</small>
-            <b>{order.device_password || 'No registrada'}</b>
-            <p>Clave, patrón o contraseña registrada al recibir el equipo.</p>
+          {isOwner && order.has_device_key && <DeviceKeyControl orderId={Number(order.id)} />}
+          <article><small>Fecha prometida</small><p>{formatServiceDateTime(order.estimated_delivery_at) || 'Sin programar'}</p>
+            {isOwner && !closed && onRescheduled && <RescheduleControl order={order} onSaved={onRescheduled} />}
           </article>
           <article className="service-wide">
             <small>Servicio solicitado</small>
@@ -1973,6 +2012,10 @@ function ServiceDetail({
             <small>Estado físico</small>
             <p>{order.physical_condition || 'Sin observaciones'}</p>
           </article>
+        </div>
+        <SavedServicePhotos orderId={Number(order.id)} />
+</>}
+          {tab === 'Reparación' && <>        <div className="service-detail-grid">
           <article>
             <small>Técnico responsable</small>
             <b>
@@ -2000,7 +2043,7 @@ function ServiceDetail({
                 : 'Aún no se ha documentado el diagnóstico.'}
             </p>
           </article>
-          <article>
+          {isOwner && <article>
             <small>Comisión</small>
             <b>
               {order.commission_status === 'pending' ||
@@ -2013,34 +2056,23 @@ function ServiceDetail({
                 ? `${order.commission_percent}% de ${money.format(Number(order.commission_base || 0))}`
                 : 'Se genera cuando el cliente retira el equipo'}
             </p>
-          </article>
+          </article>}
         </div>
-        <div className="service-finance">
-          <p>
-            <span>Valor estimado</span>
-            <b>{money.format(Number(order.estimated_total || 0))}</b>
-          </p>
-          <p>
-            <span>
-              Valor final{' '}
-              {Number(order.final_total || 0) > 0 ? 'fijado' : 'pendiente'}
-            </span>
-            <b>
-              {Number(order.final_total || 0) > 0
-                ? money.format(Number(order.final_total))
-                : '—'}
-            </b>
-          </p>
-          <p>
-            <span>Costo real de repuestos</span>
-            <b>{money.format(Number(order.parts_cost || 0))}</b>
-          </p>
-          <p>
-            <span>Pagado por cliente</span>
-            <b>{money.format(paid)}</b>
-          </p>
-        </div>
-        {Array.isArray(order.payments) && order.payments.length > 0 && (
+</>}
+          {tab === 'Repuestos y costos' && <>        {isOwner && Array.isArray(order.parts) && order.parts.length > 0 && (
+          <section className="service-parts-detail">
+            <h4>Compras externas e insumos</h4>
+            {order.parts.map((part: any) => (
+              <p key={part.id}>
+                <span><b>{part.note || 'Costo de reparación'}</b>{part.supplier ? ` · ${part.supplier}` : ''} · {part.payment_method}</span>
+                <strong>{money.format(Number(part.amount || 0))}</strong>
+              </p>
+            ))}
+          </section>
+        )}
+        {openStockParts && <div className="print-hide"><Button variant="outline" onClick={openStockParts}>Repuestos de inventario</Button></div>}
+</>}
+          {tab === 'Pagos' && <>        {Array.isArray(order.payments) && order.payments.length > 0 && (
           <section className="service-payments-detail">
             <h4>Pagos registrados</h4>
             <p className="service-payments-detail-summary">
@@ -2064,58 +2096,11 @@ function ServiceDetail({
             ))}
           </section>
         )}
-        {Array.isArray(order.parts) && order.parts.length > 0 && (
-          <section className="service-parts-detail">
-            <h4>Costos registrados</h4>
-            {order.parts.map((part: any) => (
-              <p key={part.id}>
-                <span><b>{part.note || 'Costo de reparación'}</b>{part.supplier ? ` · ${part.supplier}` : ''} · {part.payment_method}</span>
-                <strong>{money.format(Number(part.amount || 0))}</strong>
-              </p>
-            ))}
-          </section>
-        )}
-        {openStockParts && <div className="print-hide"><Button variant="outline" onClick={openStockParts}>Repuestos de inventario</Button></div>}
-        {showActions && <div className="service-controls print-hide">
-          <label>
-            Seguimiento
-            <select
-              disabled={busy}
-              value={order.status}
-              onChange={(event) => requestStatus(event.target.value)}
-            >
-              {administrativeStatuses.map((item) => (
-                <option key={item}>{item}</option>
-              ))}
-            </select>
-          </label>
-          <Button onClick={openProcess} disabled={busy}>
-            {order.technician_user_id
-              ? 'Editar reparación'
-              : 'Completar reparación'}
-          </Button>
-          <Button onClick={openPayment} disabled={busy}>
-            <Banknote />
-            Registrar pago
-          </Button>
-          {isOwner && order.commission_status === 'pending' && (
-            <span>Liquida y registra el pago en Pago de técnicos.</span>
-          )}
-          <Button variant="outline" onClick={() => window.print()}>
-            <Printer />
-            Imprimir 2 copias
-          </Button>
-        </div>}
-        <SavedServicePhotos orderId={Number(order.id)} />
-        <ServiceReceipt
-          order={order}
-          settings={receiptSettings}
-          copy="CLIENTE"
-        />
-        <div className="service-copy-break" />
-        <ServiceReceipt order={order} settings={receiptSettings} copy="LOCAL" />
-        <section className="service-events print-hide">
+        {!order.payments?.length && <p className="service-tab-empty">Todavía no hay pagos registrados.</p>}
+</>}
+          {tab === 'Historial' && <>        <section className="service-events print-hide">
           <h4>Historial</h4>
+          {!order.events?.length && <p>Todavía no hay cambios registrados.</p>}
           {(order.events || []).map((event: any) => (
             <p key={event.id}>
               <b>
@@ -2130,9 +2115,97 @@ function ServiceDetail({
             </p>
           ))}
         </section>
+</>}
+        </div>
+                {showActions && <div className="service-controls print-hide">
+          <label>
+            Seguimiento
+            <select
+              disabled={busy}
+              value={order.status}
+              onChange={(event) => requestStatus(event.target.value)}
+            >
+              {administrativeStatuses.map((item) => (
+                <option key={item}>{item}</option>
+              ))}
+            </select>
+          </label>
+          {!closed && <Button onClick={openProcess} disabled={busy}>
+            {order.technician_user_id
+              ? 'Editar reparación'
+              : 'Completar reparación'}
+          </Button>}
+          {!closed && <Button onClick={openPayment} disabled={busy}>
+            <Banknote />
+            Registrar pago
+          </Button>}
+          {isOwner && order.commission_status === 'pending' && (
+            <span>Liquida y registra el pago en Pago de técnicos.</span>
+          )}
+          <Button variant="outline" onClick={() => window.print()}>
+            <Printer />
+            Imprimir 2 copias
+          </Button>
+        </div>}
+        <ServiceReceipt
+          order={order}
+          settings={receiptSettings}
+          copy="CLIENTE"
+        />
+        <div className="service-copy-break" />
+        <ServiceReceipt order={order} settings={receiptSettings} copy="LOCAL" />
       </section>
     </div>
   );
+}
+
+function DeviceKeyControl({ orderId }: { orderId: number }) {
+  const [value, setValue] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  return <article>
+    <small>Clave de acceso</small>
+    <Button variant="outline" disabled={busy} onClick={async () => {
+      if (value) { setValue(''); return; }
+      setError('');
+      setBusy(true);
+      try {
+        const response = await fetch('/api/auth?resource=service-device-key&orderId=' + orderId, {cache:'no-store'});
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || 'No fue posible recuperar la clave.');
+        setValue(result.value);
+      } catch (cause) {
+        setError(cause instanceof Error ? cause.message : 'No fue posible recuperar la clave.');
+      } finally { setBusy(false); }
+    }}>{value ? 'Ocultar clave' : 'Mostrar clave'}</Button>
+    {value && <p>{value}</p>}
+    {error && <p role="alert">{error}</p>}
+  </article>;
+}
+
+function RescheduleControl({ order, onSaved }: any) {
+  const [date, setDate] = useState(String(order.estimated_delivery_at || '').slice(0,16));
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  return <details><summary>Reprogramar entrega</summary>
+    <form className="service-form" onSubmit={async event => {
+      event.preventDefault();
+      if (busy) return;
+      setBusy(true); setError('');
+      try {
+        await api({action:'reschedule-service-order',orderId:order.id,estimatedDeliveryAt:date,reason});
+        setReason(''); onSaved();
+      } catch (cause) {
+        setError(cause instanceof Error ? cause.message : 'No fue posible reprogramar la orden.');
+      } finally { setBusy(false); }
+    }}>
+      <label className="service-wide">Nueva fecha prometida<input type="datetime-local" required value={date} onChange={event => setDate(event.target.value)} /></label>
+      <label className="service-wide">Motivo<input required maxLength={500} value={reason} onChange={event => setReason(event.target.value)} /></label>
+      <Button type="submit" disabled={busy || !date || !reason.trim()}>Guardar fecha</Button>
+      {error && <p className="service-wide" role="alert">{error}</p>}
+    </form>
+  </details>;
 }
 
 function ServiceReceipt({ order, settings, copy }: any) {
@@ -2200,12 +2273,6 @@ function ServiceReceipt({ order, settings, copy }: any) {
           <p>
             <span>IMEI/Serial</span>
             <b>{order.device_identifier}</b>
-          </p>
-        )}
-        {order.device_password && (
-          <p>
-            <span>Clave de acceso</span>
-            <b>{order.device_password}</b>
           </p>
         )}
         <p>

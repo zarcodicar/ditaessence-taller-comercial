@@ -992,3 +992,50 @@ main.min-h-screen :is(.pos-search,.sales-search,.inventory-search,.inventory-for
   .inventory-view :is(.inventory-modal, .category-modal) { width: calc(100% - 1rem); border-radius: .85rem; }
   .inventory-view .inventory-product-modal .inventory-modal-actions > button { flex: 1; width: auto; }
 }
+
+.service-view .service-metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.service-view .service-heading .service-main-action {
+  border-color: #b6f000 !important;
+  background: #b6f000 !important;
+  color: #111827 !important;
+}
+.service-view .service-workflow {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin-block: .75rem;
+}
+.service-view .service-stock-parts-backdrop { z-index: 145; }
+.service-view .service-stock-parts-backdrop .inventory-modal {
+  max-height: 90dvh;
+  overflow-y: auto;
+}
+.service-intake-modal {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.service-intake-modal > .service-form { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.service-intake-modal > :is(header, footer) { flex-shrink: 0; }
+.service-intake-modal > footer { flex-wrap: wrap; }
+.service-device small, .service-money small { color: #b7c4d4; }
+@media (max-width: 760px) {
+  .service-view .service-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+.service-detail { display: flex; flex-direction: column; overflow: hidden; }
+.service-detail > header, .service-detail-navigation, .service-detail > .service-controls { flex: 0 0 auto; }
+.service-detail-content { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.service-detail-tabs { display: flex; gap: .45rem; overflow-x: auto; padding: .75rem 1.2rem; }
+.service-detail-tabs button { flex: 0 0 auto; }
+.service-detail-tabs button[aria-pressed="true"] { border-color: #b6f000 !important; color: #d4f989 !important; }
+.service-detail .service-detail-totals { grid-template-columns: repeat(3,minmax(0,1fr)); padding-top: .65rem; }
+.service-detail-totals b { overflow-wrap: anywhere; }
+.service-detail > .service-controls { border-top: 1px solid #303948; padding: .65rem 1.2rem; }
+.service-tab-empty { color: #b7c4d4; padding: 1.2rem; }
+@media (max-width: 760px) {
+  .service-detail > .service-controls { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .4rem; }
+  .service-detail > .service-controls label { grid-column: 1 / -1; }
+  .service-detail > .service-controls button { min-height: 2.6rem; }
+}
+@media print {
+  .service-detail { display: block; overflow: visible; }
+}

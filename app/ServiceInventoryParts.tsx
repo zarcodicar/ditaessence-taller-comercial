@@ -33,7 +33,7 @@ export function ServiceInventoryParts({ order, products, onSaved, onClose }: { o
     try {
       if (attempt.current?.key !== key) attempt.current = { key, id: crypto.randomUUID() };
       const response = await fetch('/api/auth', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'service-inventory-part', requestId: attempt.current.id, ...payload }) });
-      const result = await response.json() as { error?: string; businessState?: unknown; movements?: Movement[] };
+      const result = await response.json() as { error?: string; businessState?: unknown; movements?: Movement[]; partsCost?: number };
       if (!response.ok || !result.movements) throw new Error(result.error || 'No fue posible registrar el movimiento.');
       onSaved(result.businessState, result.movements, Number(result.partsCost ?? 0));
       setMovements(result.movements);
@@ -51,7 +51,7 @@ export function ServiceInventoryParts({ order, products, onSaved, onClose }: { o
       setBusy(false);
     }
   };
-  return <div className="inventory-modal-backdrop">
+  return <div className="inventory-modal-backdrop service-stock-parts-backdrop">
     <form className="inventory-modal inventory-reception" role="dialog" aria-modal="true" aria-labelledby="service-stock-title" onSubmit={save}>
       <div className="inventory-modal-heading"><div><h3 id="service-stock-title">Repuestos de inventario</h3><p>Registra consumos y retornos físicos vinculados a esta orden.</p></div><button type="button" aria-label="Cerrar" disabled={busy} onClick={onClose}>×</button></div>
       <fieldset disabled={busy}>

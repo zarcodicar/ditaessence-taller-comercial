@@ -1,3 +1,4 @@
+import { encryptDeviceKey, readDeviceKey } from '../../service-device-key';
 import { prepareInventoryImport } from '../../inventory-import';
 import { normalizeUnitIdentifiers, validUnitIdentifiers } from '../../inventory-units';
 import { hasDescriptiveVoidReason } from '../../sale-void-reason';
@@ -20,7 +21,7 @@ const EMAIL_REPLY_TO = process.env.EMAIL_REPLY_TO?.trim() || '';
 const defaultPermissions = ['Punto de venta', 'Inventario', 'Caja y movimientos'];
 const servicePermission = 'Órdenes de servicio';
 const returnsPermission = 'Devoluciones y ajustes';
-const serviceStatuses = ['Recibido', 'Esperando respuesta del cliente', 'Reparado / listo para entregar', 'Entregado', 'Sin reparación'];
+const serviceStatuses = ['Recibido', 'En diagnóstico', 'Esperando respuesta del cliente', 'Esperando autorización del cliente', 'En reparación', 'Esperando repuesto', 'Reparado / listo para entregar', 'Entregado', 'Sin reparación', 'Cancelado'];
 const responseSecurityHeaders = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'strict-origin-when-cross-origin', 'Permissions-Policy': 'camera=(), microphone=(), geolocation=()' };
 const json = (body: unknown, status = 200, headers: HeadersInit = {}) => { const combined = new Headers(responseSecurityHeaders); new Headers(headers).forEach((value, key) => combined.set(key, value)); return Response.json(body, { status, headers: combined }); };
 const cop = (value: number) => new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP', maximumFractionDigits: 0 }).format(value);
@@ -318,7 +319,7 @@ async function initializeTables() {
     try { await env.DB.prepare(statement).run(); } catch { /* La columna ya existe. */ }
   }
   // Campos añadidos de forma aditiva: no reemplazan ni recalculan órdenes existentes.
-  for (const statement of ["ALTER TABLE pos_service_orders ADD COLUMN diagnosis TEXT NOT NULL DEFAULT ''", "ALTER TABLE pos_service_orders ADD COLUMN technical_report TEXT NOT NULL DEFAULT ''", "ALTER TABLE pos_service_orders ADD COLUMN parts_used TEXT NOT NULL DEFAULT ''", "ALTER TABLE pos_service_orders ADD COLUMN estimated_delivery_at TEXT", "ALTER TABLE pos_service_orders ADD COLUMN customer_authorized INTEGER NOT NULL DEFAULT 0", "ALTER TABLE pos_service_orders ADD COLUMN authorized_at TEXT", "ALTER TABLE pos_service_orders ADD COLUMN repair_completed_at TEXT", "ALTER TABLE pos_service_orders ADD COLUMN delivery_recipient TEXT NOT NULL DEFAULT ''", "ALTER TABLE pos_service_orders ADD COLUMN delivery_document TEXT NOT NULL DEFAULT ''", "ALTER TABLE pos_service_orders ADD COLUMN delivery_notes TEXT NOT NULL DEFAULT ''"]) {
+  for (const statement of ["ALTER TABLE pos_service_payments ADD COLUMN request_ref TEXT", "ALTER TABLE pos_service_orders ADD COLUMN diagnosis TEXT NOT NULL DEFAULT ''", "ALTER TABLE pos_service_orders ADD COLUMN technical_report TEXT NOT NULL DEFAULT ''", "ALTER TABLE pos_service_orders ADD COLUMN parts_used TEXT NOT NULL DEFAULT ''", "ALTER TABLE pos_service_orders ADD COLUMN estimated_delivery_at TEXT", "ALTER TABLE pos_service_orders ADD COLUMN customer_authorized INTEGER NOT NULL DEFAULT 0", "ALTER TABLE pos_service_orders ADD COLUMN authorized_at TEXT", "ALTER TABLE pos_service_orders ADD COLUMN repair_completed_at TEXT", "ALTER TABLE pos_service_orders ADD COLUMN delivery_recipient TEXT NOT NULL DEFAULT ''", "ALTER TABLE pos_service_orders ADD COLUMN delivery_document TEXT NOT NULL DEFAULT ''", "ALTER TABLE pos_service_orders ADD COLUMN delivery_notes TEXT NOT NULL DEFAULT ''"]) {
     try { await env.DB.prepare(statement).run(); } catch { /* La columna ya existe. */ }
   }
   await env.DB.prepare("UPDATE pos_service_orders SET repair_completed_at=COALESCE((SELECT created_at FROM pos_service_order_events WHERE order_id=pos_service_orders.id AND event_type='Proceso técnico' ORDER BY id DESC LIMIT 1),updated_at) WHERE repair_completed_at IS NULL AND status IN ('Reparado / listo para entregar','Entregado')").run();
@@ -510,6 +511,22 @@ export async function GET(request: Request) {
       ORDER BY created_at DESC,id DESC LIMIT 31 OFFSET ?`).bind(user.businessId,user.businessId,user.businessId,productId,productId,query,query,kind,kind,actor,actor,from,from,to,to,offset).all<any>();
     return json({movements:result.results.slice(0,30),hasMore:result.results.length>30});
   }
+  if (url.searchParams.get('resource') === 'service-device-key') {
+    if (user?.role !== 'owner') return json({ error: 'Solo el propietario puede consultar la clave del equipo.' }, 403);
+    const id = Number(url.searchParams.get('orderId'));
+    if (!Number.isSafeInteger(id) || id < 1) return json({ error: 'Orden no válida.' }, 400);
+    const result = await env.DB.transaction(async db => {
+      const order = await db.prepare('SELECT device_password FROM pos_service_orders WHERE business_id=? AND id=? FOR UPDATE').bind(user.businessId,id).first<any>();
+      if (!order) return null;
+      const stored = String(order.device_password || '');
+      const value = readDeviceKey(stored, user.businessId);
+      if (stored && stored === value) await db.prepare('UPDATE pos_service_orders SET device_password=? WHERE business_id=? AND id=?').bind(encryptDeviceKey(value,user.businessId),user.businessId,id).run();
+      return { value };
+    }).catch(() => undefined);
+    if (result === undefined) return json({ error: 'No fue posible recuperar la clave del equipo.' }, 503);
+    if (!result) return json({ error: 'No encontramos esa orden.' }, 404);
+    return json(result, 200, { 'Cache-Control': 'no-store' });
+  }
   if (url.searchParams.get('resource') === 'service-orders') {
     if (!user || !canUseServices(user)) return json({ error: 'No tienes permiso para consultar las órdenes de servicio.' }, 403);
     const search = String(url.searchParams.get('search') || '').trim().toLowerCase();
@@ -529,7 +546,7 @@ export async function GET(request: Request) {
         AND (? = '' OR substr(o.created_at,1,10) >= ?)
         AND (? = '' OR substr(o.created_at,1,10) <= ?)
       ORDER BY o.id DESC LIMIT 500`).bind(user.businessId, search, search, status, status, from, from, to, to).all<any>();
-    return json({ orders: result.results || [] });
+    return json({ orders: (result.results || []).map(({ device_password, ...order }) => ({ ...order, has_device_key: Boolean(device_password) })) });
   }
   if (url.searchParams.get('resource') === 'returns-dashboard') {
     if (!user || !canUseReturns(user)) return json({ error: 'No tienes permiso para gestionar devoluciones.' }, 403);
@@ -585,7 +602,7 @@ export async function GET(request: Request) {
       env.DB.prepare('SELECT * FROM pos_returns WHERE business_id=? ORDER BY id').bind(user.businessId).all<any>(),
     ]);
     const createdAt = now();
-    const backup = { format: 'cellhouse-pos-backup', version: 6, createdAt, data: { users: users.results || [], employees: employees.results || [], notifications: notifications.results || [], cashShifts: shifts.results || [], cashMovements: movements.results || [], businessState: businessState.results || [], syncedSales: syncedSales.results || [], serviceOrders: serviceOrders.results || [], serviceEvents: serviceEvents.results || [], servicePayments: servicePayments.results || [], serviceParts: serviceParts.results || [], serviceSettings: serviceSettings.results || [], serviceTechnicianCommissions: serviceTechnicianCommissions.results || [], technicianSettlements: technicianSettlements.results || [], technicianSettlementItems: technicianSettlementItems.results || [], servicePhotos:servicePhotos.results||[], returns:returns.results||[] } };
+    const backup = { format: 'cellhouse-pos-backup', version: 6, createdAt, data: { users: users.results || [], employees: employees.results || [], notifications: notifications.results || [], cashShifts: shifts.results || [], cashMovements: movements.results || [], businessState: businessState.results || [], syncedSales: syncedSales.results || [], serviceOrders: (serviceOrders.results || []).map(({ device_password, ...order }: any) => ({ ...order, device_password: '' })), serviceEvents: serviceEvents.results || [], servicePayments: servicePayments.results || [], serviceParts: serviceParts.results || [], serviceSettings: serviceSettings.results || [], serviceTechnicianCommissions: serviceTechnicianCommissions.results || [], technicianSettlements: technicianSettlements.results || [], technicianSettlementItems: technicianSettlementItems.results || [], servicePhotos:servicePhotos.results||[], returns:returns.results||[] } };
     const stamp = createdAt.slice(0, 19).replace(/[:T]/g, '-');
     return new Response(JSON.stringify(backup, null, 2), { status: 200, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Content-Disposition': `attachment; filename="ditaessencepos-respaldo-${stamp}.json"`, 'Cache-Control': 'no-store' } });
   }
@@ -1008,7 +1025,7 @@ export async function POST(request: Request) {
       const next = await db.prepare('SELECT COALESCE(MAX(id),0)+1 AS number FROM pos_service_orders WHERE business_id=?').bind(actor.businessId).first<any>();
       const orderNumber = String(Number(next?.number || 1)).padStart(3, '0');
       const deviceType = ['Celular','Computador portátil','Computador de escritorio','Tablet','Consola','Otro'].includes(String(data.deviceType)) ? String(data.deviceType) : 'Celular';
-      const insert = await db.prepare(`INSERT INTO pos_service_orders (business_id,order_number,customer_name,customer_phone,customer_document,device_type,device_brand,device_model,device_identifier,device_password,accessories,physical_condition,reported_issue,planned_service,notes,status,estimated_total,parts_cost,final_total,created_by_user_id,created_by_name,created_at,updated_at,client_ref,technician_user_id,technician_name) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'Recibido',?,?,?,?,?,?,?, ?,NULL,'')`).bind(actor.businessId,orderNumber,String(data.customerName).trim(),String(data.customerPhone).trim(),String(data.customerDocument||'').trim(),deviceType,String(data.deviceBrand).trim(),String(data.deviceModel).trim(),String(data.deviceIdentifier||'').trim(),String(data.devicePassword||'').trim(),String(data.accessories||'').trim(),String(data.physicalCondition||'').trim(),String(data.reportedIssue||'').trim(),String(data.plannedService||'').trim(),String(data.notes||'').trim(),Math.max(0,Math.round(Number(data.estimatedTotal)||0)),Math.max(0,Math.round(Number(data.partsCost)||0)),Math.max(0,Math.round(Number(data.finalTotal)||0)),actor.id,actor.name,createdAt,createdAt,clientRef).run();
+      const insert = await db.prepare(`INSERT INTO pos_service_orders (business_id,order_number,customer_name,customer_phone,customer_document,device_type,device_brand,device_model,device_identifier,device_password,accessories,physical_condition,reported_issue,planned_service,notes,status,estimated_total,parts_cost,final_total,created_by_user_id,created_by_name,created_at,updated_at,client_ref,technician_user_id,technician_name) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'Recibido',?,?,?,?,?,?,?, ?,NULL,'')`).bind(actor.businessId,orderNumber,String(data.customerName).trim(),String(data.customerPhone).trim(),String(data.customerDocument||'').trim(),deviceType,String(data.deviceBrand).trim(),String(data.deviceModel).trim(),String(data.deviceIdentifier||'').trim(),encryptDeviceKey(String(data.devicePassword||'').trim(),actor.businessId),String(data.accessories||'').trim(),String(data.physicalCondition||'').trim(),String(data.reportedIssue||'').trim(),String(data.plannedService||'').trim(),String(data.notes||'').trim(),Math.max(0,Math.round(Number(data.estimatedTotal)||0)),Math.max(0,Math.round(Number(data.partsCost)||0)),Math.max(0,Math.round(Number(data.finalTotal)||0)),actor.id,actor.name,createdAt,createdAt,clientRef).run();
       const id = Number(insert.meta.last_row_id);
       for(const photo of photos)await db.prepare('INSERT INTO pos_service_photos (business_id,order_id,image) VALUES (?,?,?)').bind(actor.businessId,id,photo).run();
       await db.prepare('UPDATE pos_service_orders SET estimated_delivery_at=? WHERE id=? AND business_id=?').bind(promised||null,id,actor.businessId).run();
@@ -1072,12 +1089,31 @@ export async function POST(request: Request) {
     return json({ ok: true, salary });
   }
   if (data.action === 'update-service-order') {
-    const actor = await current(request); if (!actor || !canUseServices(actor)) return json({ error: 'No tienes permiso para editar órdenes de servicio.' }, 403);
+    const actor = await current(request); if (actor?.role !== 'owner') return json({ error: 'No tienes permiso para editar órdenes de servicio.' }, 403);
     const id = Number(data.orderId); if (!Number.isInteger(id) || id < 1) return json({ error: 'Orden no válida.' }, 400);
     const existing = await env.DB.prepare('SELECT id FROM pos_service_orders WHERE business_id=? AND id=?').bind(actor.businessId,id).first(); if (!existing) return json({ error: 'No encontramos esa orden.' }, 404);
-    await env.DB.prepare(`UPDATE pos_service_orders SET customer_name=?,customer_phone=?,customer_document=?,device_brand=?,device_model=?,device_identifier=?,device_password=?,accessories=?,physical_condition=?,reported_issue=?,planned_service=?,notes=?,estimated_total=?,parts_cost=?,final_total=?,updated_at=? WHERE business_id=? AND id=?`).bind(String(data.customerName||'').trim(),String(data.customerPhone||'').trim(),String(data.customerDocument||'').trim(),String(data.deviceBrand||'').trim(),String(data.deviceModel||'').trim(),String(data.deviceIdentifier||'').trim(),String(data.devicePassword||'').trim(),String(data.accessories||'').trim(),String(data.physicalCondition||'').trim(),String(data.reportedIssue||'').trim(),String(data.plannedService||'').trim(),String(data.notes||'').trim(),Math.max(0,Math.round(Number(data.estimatedTotal)||0)),Math.max(0,Math.round(Number(data.partsCost)||0)),Math.max(0,Math.round(Number(data.finalTotal)||0)),now(),actor.businessId,id).run();
+    await env.DB.prepare(`UPDATE pos_service_orders SET customer_name=?,customer_phone=?,customer_document=?,device_brand=?,device_model=?,device_identifier=?,device_password=COALESCE(?,device_password),accessories=?,physical_condition=?,reported_issue=?,planned_service=?,notes=?,estimated_total=?,parts_cost=?,final_total=?,updated_at=? WHERE business_id=? AND id=?`).bind(String(data.customerName||'').trim(),String(data.customerPhone||'').trim(),String(data.customerDocument||'').trim(),String(data.deviceBrand||'').trim(),String(data.deviceModel||'').trim(),String(data.deviceIdentifier||'').trim(),typeof data.devicePassword === 'string' ? encryptDeviceKey(data.devicePassword.trim(),actor.businessId) : null,String(data.accessories||'').trim(),String(data.physicalCondition||'').trim(),String(data.reportedIssue||'').trim(),String(data.plannedService||'').trim(),String(data.notes||'').trim(),Math.max(0,Math.round(Number(data.estimatedTotal)||0)),Math.max(0,Math.round(Number(data.partsCost)||0)),Math.max(0,Math.round(Number(data.finalTotal)||0)),now(),actor.businessId,id).run();
     await env.DB.prepare("INSERT INTO pos_service_order_events (business_id,order_id,event_type,note,actor_name,created_at) VALUES (? ,?,'Edición',?,?,?)").bind(actor.businessId,id,String(data.changeNote||'Datos de la orden actualizados.'),actor.name,now()).run();
     return json({ ok: true });
+  }
+  if (data.action === 'reschedule-service-order') {
+    const actor = await current(request);
+    if (actor?.role !== 'owner') return json({ error: 'Solo el propietario puede reprogramar órdenes.' }, 403);
+    const id = Number(data.orderId), promised = String(data.estimatedDeliveryAt || '').trim(), reason = String(data.reason || '').trim();
+    if (!Number.isSafeInteger(id) || id < 1 || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(promised) || !Number.isFinite(Date.parse(promised)) || !reason || reason.length > 500) return json({error:'Indica una fecha válida y un motivo de hasta 500 caracteres.'},400);
+    const failure = await env.DB.transaction(async db => {
+      const order = await db.prepare('SELECT estimated_delivery_at,status FROM pos_service_orders WHERE business_id=? AND id=? FOR UPDATE').bind(actor.businessId,id).first<any>();
+      if (!order) return { error: 'No encontramos esa orden.', status: 404 };
+      if (['Entregado','Cancelado','Sin reparación'].includes(order.status)) return {error:'La orden ya está cerrada.',status:409};
+      if (order.estimated_delivery_at === promised) return null;
+      const stamp = now();
+      await db.batch([
+        db.prepare('UPDATE pos_service_orders SET estimated_delivery_at=?,updated_at=? WHERE business_id=? AND id=?').bind(promised,stamp,actor.businessId,id),
+        db.prepare("INSERT INTO pos_service_order_events (business_id,order_id,event_type,note,actor_name,created_at) VALUES (?,?,'Reprogramación',?,?,?)").bind(actor.businessId,id,(order.estimated_delivery_at || 'Sin fecha anterior') + ' → ' + promised + ' · ' + reason,actor.name,stamp),
+      ]);
+      return null;
+    });
+    return failure ? json({error:failure.error},failure.status) : json({ok:true});
   }
   if (data.action === 'delete-service-order') {
     return json({ error: 'Las órdenes de servicio no se pueden borrar. Conserva el historial completo para control y trazabilidad.' }, 403);
@@ -1162,9 +1198,11 @@ export async function POST(request: Request) {
     const failure = await env.DB.transaction(async db => {
       await db.prepare('SELECT id FROM pos_service_orders WHERE business_id=? AND id=? FOR UPDATE').bind(actor.businessId,id).first();
       const order = await db.prepare('SELECT order_number,status,technician_user_id,technician_name,final_total,estimated_total,parts_cost,commission_status,COALESCE((SELECT SUM(amount) FROM pos_service_payments WHERE business_id=pos_service_orders.business_id AND order_id=pos_service_orders.id),0) AS paid_total FROM pos_service_orders WHERE business_id=? AND id=?').bind(actor.businessId,id).first<any>(); if (!order) return { error: 'No encontramos esa orden.', status: 404 };
+      if (status === order.status) return null;
+      if (['Entregado','Cancelado','Sin reparación'].includes(order.status)) return {error:'La orden ya está cerrada.',status:409};
       if(status==='Entregado'&&order.status!=='Reparado / listo para entregar')return { error: 'Primero el técnico debe completar la reparación y dejar el equipo listo.', status: 409 };
-      const finalTotal = data.finalTotal == null || data.finalTotal === '' ? Number(order.final_total || 0) : Math.max(0, Math.round(Number(data.finalTotal) || 0));
-      const deliveredPartsCost = data.partsCost == null || data.partsCost === '' ? Number(order.parts_cost || 0) : Math.max(0, Math.round(Number(data.partsCost) || 0));
+      const finalTotal = Number(order.final_total || 0);
+      const deliveredPartsCost = Number(order.parts_cost || 0);
       if (status === 'Entregado' && finalTotal <= 0) return { error: 'Registra el valor final de la reparación antes de entregar.', status: 409 };
       const deliveryTechnician=status==='Entregado'&&order.technician_user_id?await db.prepare(`SELECT e.id,e.name,c.commission_percent FROM pos_employees e JOIN pos_service_technician_commissions c ON c.technician_id=e.id AND c.business_id=e.business_id WHERE e.business_id=? AND e.id=? AND e.is_technician=1 AND e.active=1`).bind(actor.businessId,order.technician_user_id).first<any>():null;
       if(status==='Entregado'&&!deliveryTechnician)return { error: 'La reparación debe ser tomada por un técnico con porcentaje personalizado antes de entregarla.', status: 409 };
@@ -1199,12 +1237,22 @@ export async function POST(request: Request) {
   if (data.action === 'add-service-payment') {
     const actor = await current(request); if (!actor || !canUseServices(actor)) return json({ error: 'No tienes permiso para registrar pagos de reparaciones.' }, 403);
     const id = Number(data.orderId), amount = Math.round(Number(data.amount)), method = String(data.paymentMethod || ''), kind = data.kind === 'Saldo' ? 'Saldo' : 'Anticipo';
+    const requestRef = String(data.requestId || '').trim();
+    if (!requestRef || requestRef.length > 100) return json({error:'Referencia de pago no válida.'},400);
     if (!Number.isInteger(id) || !Number.isFinite(amount) || amount <= 0 || !['Efectivo','Tarjeta','Transferencia'].includes(method)) return json({ error: 'Completa un pago válido.' }, 400);
     const failure = await env.DB.transaction(async db => {
-      const order = await db.prepare('SELECT order_number,status FROM pos_service_orders WHERE id=? AND business_id=? FOR UPDATE').bind(id,actor.businessId).first<any>(); if (!order) return { error: 'No encontramos esa orden.', status: 404 };
+      const order = await db.prepare('SELECT order_number,status,final_total,estimated_total FROM pos_service_orders WHERE id=? AND business_id=? FOR UPDATE').bind(id,actor.businessId).first<any>(); if (!order) return { error: 'No encontramos esa orden.', status: 404 };
+      if (requestRef) {
+        const previous = await db.prepare('SELECT amount,payment_method,kind FROM pos_service_payments WHERE business_id=? AND order_id=? AND request_ref=?').bind(actor.businessId,id,requestRef).first<any>();
+        if (previous) return Number(previous.amount) === amount && previous.payment_method === method && previous.kind === kind ? null : {error:'La referencia ya corresponde a otro pago.',status:409};
+      }
+      if (['Entregado','Cancelado','Sin reparación'].includes(order.status)) return {error:'La orden ya está cerrada.',status:409};
+      const total = Number(order.final_total || order.estimated_total || 0);
+      const paid = await db.prepare('SELECT COALESCE(SUM(amount),0) AS total FROM pos_service_payments WHERE business_id=? AND order_id=?').bind(actor.businessId,id).first<any>();
+      if (total && amount > Math.max(0,total - Number(paid?.total || 0))) return {error:'El pago supera el saldo pendiente.',status:409};
       const shift = await db.prepare("SELECT id FROM pos_cash_shifts WHERE business_id=? AND status='open' ORDER BY id DESC LIMIT 1 FOR UPDATE").bind(actor.businessId).first<any>(); if (!shift) return { error: 'Abre la caja antes de registrar un pago.', status: 409 };
       const column = method === 'Efectivo' ? 'repair_cash_income' : method === 'Tarjeta' ? 'repair_card_income' : 'repair_transfer_income'; const createdAt = now();
-      await db.batch([db.prepare('INSERT INTO pos_service_payments (business_id,order_id,shift_id,kind,payment_method,amount,actor_name,created_at) VALUES (?,?,?,?,?,?,?,?)').bind(actor.businessId,id,shift.id,kind,method,amount,actor.name,createdAt),db.prepare(`UPDATE pos_cash_shifts SET ${column}=${column}+? WHERE id=? AND business_id=? AND status='open'`).bind(amount,shift.id,actor.businessId),db.prepare("INSERT INTO pos_service_order_events (business_id,order_id,event_type,note,actor_name,created_at) VALUES (?,?,'Pago',?,?,?)").bind(actor.businessId,id,`${kind} por ${cop(amount)} mediante ${method}.`,actor.name,createdAt)]);
+      await db.batch([db.prepare('INSERT INTO pos_service_payments (business_id,order_id,shift_id,kind,payment_method,amount,actor_name,created_at,request_ref) VALUES (?,?,?,?,?,?,?,?,?)').bind(actor.businessId,id,shift.id,kind,method,amount,actor.name,createdAt,requestRef || null),db.prepare(`UPDATE pos_cash_shifts SET ${column}=${column}+? WHERE id=? AND business_id=? AND status='open'`).bind(amount,shift.id,actor.businessId),db.prepare("INSERT INTO pos_service_order_events (business_id,order_id,event_type,note,actor_name,created_at) VALUES (?,?,'Pago',?,?,?)").bind(actor.businessId,id,`${kind} por ${cop(amount)} mediante ${method}.`,actor.name,createdAt)]);
       if (actor.role === 'worker') await db.prepare('INSERT INTO pos_notifications (business_id,type,severity,message,actor_name,entity_type,entity_id,details,created_at) VALUES (?,?,?,?,?,?,?,?,?)').bind(actor.businessId,'Pago de reparación','info',`${actor.name} registró un ${kind.toLowerCase()} en ${order.order_number}.`,actor.name,'orden de servicio',order.order_number,JSON.stringify({ tipo:kind,valor:cop(amount),medio:method }),createdAt).run();
       return null;
     });
