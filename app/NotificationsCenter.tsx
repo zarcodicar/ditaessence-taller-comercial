@@ -86,7 +86,7 @@ export function NotificationsCenter({ counts, onCounts, onPreferences, onSource 
   return <section className="notifications-view notification-center">
     <div className="notifications-heading"><div><h2>Notificaciones</h2><p>Revisa los eventos que necesitan seguimiento en tu negocio.</p></div><div className="notification-actions"><button className="notifications-read-all" onClick={onPreferences}><Settings/> Preferencias</button><button className="notifications-read-all" disabled={!counts.unread||saving} onClick={()=>void mutate('mark-notifications-read',{})}><CheckCheck/> Marcar todas como leídas</button></div></div>
     <div className="notification-indicators">
-      <span><Bell/><b>{counts.unread}</b> Sin leer</span><span><ShieldAlert/><b>{counts.critical}</b> Críticas</span><span><CircleAlert/><b>{counts.warning}</b> Advertencias</span>
+      <span><Bell/><b>{counts.unread}</b> Sin leer</span><span><ShieldAlert/><b>{counts.critical}</b> {counts.critical===1?'crítica':'críticas'}</span><span><CircleAlert/><b>{counts.warning}</b> {counts.warning===1?'advertencia':'advertencias'}</span>
     </div>
     <div className="notification-toolbar">
       <div className="notification-filters" aria-label="Filtrar notificaciones">{filters.map(([value,label])=><button key={value} className={filter===value?'active':''} aria-pressed={filter===value} onClick={()=>{setFilter(value);setPage(1);}}>{label}</button>)}</div>
@@ -133,10 +133,10 @@ export function NotificationSettings() {
   return <form className="notification-preferences settings-form" onSubmit={save}>
     <h3>Preferencias de notificaciones</h3><p className="settings-help">Las notificaciones críticas permanecen habilitadas.</p>
     <fieldset disabled={!loaded||saving} className="settings-price-options">
-      {(['warnings','info'] as const).map(key=><label className="pos-setting-row" key={key}><span><b>{key==='warnings'?'Advertencias':'Avisos informativos'}</b></span><Switch checked={form[key]} onCheckedChange={checked=>setForm({...form,[key]:checked})}/></label>)}
-      <label className="pos-setting-row"><span><b>Alertar por descuentos superiores a (%)</b></span><input required type="number" min={0} max={100} value={Number.isNaN(form.discountPercent)?'':form.discountPercent} onChange={event=>setForm({...form,discountPercent:event.target.valueAsNumber})}/></label>
-      <label className="pos-setting-row"><span><b>Días que un equipo listo puede esperar entrega</b></span><input required type="number" min={1} max={365} value={Number.isNaN(form.deliveryDays)?'':form.deliveryDays} onChange={event=>setForm({...form,deliveryDays:event.target.valueAsNumber})}/></label>
-      <button className="notifications-read-all" type="submit">{saving?'Guardando…':'Guardar preferencias'}</button>
+      {(['warnings','info'] as const).map(key=><label className="pos-setting-row" key={key}><span><b>{key==='warnings'?'Advertencias':'Avisos informativos'}</b><small>{key==='warnings'?'Informa sobre situaciones que requieren seguimiento, como existencias bajas o productos agotados.':'Informa sobre operaciones relevantes del negocio.'}</small></span><Switch checked={form[key]} onCheckedChange={checked=>setForm({...form,[key]:checked})}/></label>)}
+      <label className="pos-setting-row"><span><b>Umbral de descuentos (%)</b><small>Genera una alerta cuando un descuento supera el porcentaje establecido.</small></span><input required type="number" min={0} max={100} value={Number.isNaN(form.discountPercent)?'':form.discountPercent} onChange={event=>setForm({...form,discountPercent:event.target.valueAsNumber})}/></label>
+      <label className="pos-setting-row"><span><b>Equipos pendientes de entrega (días)</b><small>Genera una alerta cuando un equipo listo permanece sin entregar durante el plazo configurado.</small></span><input required type="number" min={1} max={365} value={Number.isNaN(form.deliveryDays)?'':form.deliveryDays} onChange={event=>setForm({...form,deliveryDays:event.target.valueAsNumber})}/></label>
+      <button className="notifications-read-all notification-preferences-save" type="submit">{saving?'Guardando…':'Guardar preferencias'}</button>
     </fieldset>
     <p role="status">{status || (!loaded?'Cargando preferencias…':'')}</p>
   </form>;

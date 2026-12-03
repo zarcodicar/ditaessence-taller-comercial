@@ -86,3 +86,14 @@
 @media(max-width:600px) {
   .notification-record .notification-actions {grid-column:1 / -1}
 }
+
+.notification-preferences .notification-preferences-save {
+  background:#b6f000;
+  border-color:#b6f000;
+  color:#111827;
+}
+.notification-preferences .notification-preferences-save:hover:not(:disabled) {
+  background:#d2ff35;
+  border-color:#d2ff35;
+  color:#111827;
+}

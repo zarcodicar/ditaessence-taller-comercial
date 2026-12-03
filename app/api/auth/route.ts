@@ -267,7 +267,6 @@ async function seedDemoData() {
     await db.prepare("UPDATE pos_businesses SET notification_preferences='{}',notification_scan_at=NULL WHERE id=?").bind(businessId).run();
     const demoActor = {businessId,name:'Demostración'};
     await notificationEvent(db,demoActor,'critical','Venta anulada','Se anuló una venta de ejemplo.','venta','V-00005','demo:void').run();
-    await notificationEvent(db,demoActor,'warning','Equipo pendiente de entrega','Revisa el estado de entrega de la orden de ejemplo.','orden de servicio','OS-001','demo:delivery').run();
     if (paidExample) await notificationEvent(db,demoActor,'info','Pago a técnico','Se pagó una liquidación de ejemplo.','liquidación',String(paidExample.id),'demo:payment').run();
     } catch (error: any) {
       throw new Error(`No pudimos preparar ${demoStep} de demostración: ${error?.message || 'error desconocido'}`);
