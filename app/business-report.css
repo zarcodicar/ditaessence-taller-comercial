@@ -1,0 +1,46 @@
+.business-reports { display:grid;gap:1rem;color:#e9eef7;min-width:0; }
+.business-reports-heading { display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap; }
+.business-reports-heading h2 { margin:0;font-size:clamp(1.5rem,3vw,2rem);font-weight:850; }
+.business-reports-heading p,.business-report-period,.business-report-panel small { color:#aebbcf;font-size:.82rem;margin:0; }
+.business-report-tabs { display:flex;flex-wrap:wrap;gap:.4rem;border-bottom:1px solid #343e4c;padding-bottom:.65rem; }
+.business-report-tabs button,.business-report-state button { display:flex;align-items:center;gap:.45rem;padding:.55rem .8rem;border:1px solid #3e4857;border-radius:.6rem;background:#171e28;color:#e9eef7;font-size:.83rem;font-weight:720; }
+.business-report-tabs button[aria-current] { color:#d8f892;background:#212d1d;border-color:#9bc149; }
+.business-report-tabs button svg { width:1rem;height:1rem; }
+.business-report-metrics { display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));gap:.7rem; }
+.business-report-metrics article,.business-report-panel,.business-report-state { border:1px solid #313a47;border-radius:.8rem;background:#151b24;padding:1rem;min-width:0; }
+.business-report-metrics article { display:grid;align-content:start;gap:.35rem; }
+.business-report-metrics span,.business-report-metrics small { color:#bfcbdb;font-size:.82rem; }
+.business-report-metrics strong { color:#f1f6ff;font-size:clamp(1rem,2vw,1.45rem);overflow-wrap:anywhere; }
+.business-report-metrics strong[data-negative="true"] { color:#ffa8a8; }
+.business-report-grid { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.8rem; }
+.business-report-panel h3 { margin:0 0 .8rem;font-size:1rem;font-weight:800; }
+.business-report-panel dl { display:grid;margin:0; }
+.business-report-panel dl div { display:grid;grid-template-columns:1fr auto;gap:.6rem;border-top:1px solid #313a47;padding:.6rem 0;font-size:.85rem; }
+.business-report-panel dd { margin:0;font-weight:750;text-align:right; }
+.business-report-panel dt { color:#c2cddd; }
+.business-report-state { color:#c2cddd;margin:0; }
+.business-report-state button { margin-top:.65rem; }
+.business-report-chart > div { padding:.5rem 0;border-bottom:1px solid #313a47; }
+.business-report-chart button { text-align:left;font-size:.83rem;color:#e8f0fa;text-decoration:underline;text-underline-offset:.18rem; }
+.business-report-legend { display:flex;flex-wrap:wrap;gap:.4rem 1rem;font-size:.78rem;color:#c2cddd; }
+.business-report-legend span::before { content:'';display:inline-block;width:.55rem;height:.55rem;border-radius:50%;background:#a9e622;margin-right:.4rem; }
+.business-report-legend span + span::before { background:#82aaca; }
+.business-report-bars { display:grid;gap:.25rem;margin:.4rem 0; }
+.business-report-bars span { display:block;height:.32rem;background:#a9e622;border-radius:.3rem; }
+.business-report-bars span + span { background:#82aaca; }
+.business-report-bars span[data-negative="true"] { background:#ff9e9e; }
+.business-report-chart div p { font-size:.76rem;color:#bfcbdb;margin:0; }
+@media(max-width:700px) { .business-report-grid { grid-template-columns:1fr; } }
+.business-report-body { display:grid;gap:.8rem; }
+.business-report-export { display:flex;gap:.5rem;flex-wrap:wrap; }
+.business-report-export button { border:1px solid #414e60;border-radius:.6rem;background:#171e28;color:#e9eef7;padding:.5rem .75rem;font-size:.82rem; }
+.business-report-export button:hover { border-color:#9bc149;color:#d8f892; }
+.business-report-timeline-bars { display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:.25rem; }
+.business-report-timeline-bars button { display:grid;gap:.25rem;min-width:0;padding:.2rem;border:1px solid transparent;border-radius:.35rem; }
+.business-report-timeline-bars button[aria-pressed="true"] { border-color:#9bc149;background:#202c24; }
+.business-report-timeline-bars small { font-size:.65rem;white-space:nowrap; }
+.business-report-timeline-columns { display:flex;align-items:end;justify-content:center;gap:.1rem;height:5rem; }
+.business-report-timeline-columns span { width:min(26%,1.1rem);border-radius:.2rem .2rem 0 0;background:#a9e622; }
+.business-report-timeline-columns span:nth-child(2) { background:#82aaca; }
+.business-report-timeline-columns span:nth-child(3) { background:#debd78; }
+.business-report-timeline-columns span[data-negative="true"] { background:#ff9e9e; }

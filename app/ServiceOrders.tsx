@@ -69,8 +69,8 @@ const emptyForm = {
   partsCost: '',
   finalTotal: '',
 };
-const ORDERS_CACHE = 'cellhouse-service-orders-v1',
-  ORDERS_QUEUE = 'cellhouse-service-orders-queue-v1';
+const ORDERS_CACHE = 'cellhouse-service-orders-v2',
+  ORDERS_QUEUE = 'cellhouse-service-orders-queue-v2';
 const local = <T,>(key: string, fallback: T): T => {
   try {
     return JSON.parse(localStorage.getItem(key) || '') as T;
@@ -99,6 +99,7 @@ async function api(body: any) {
 import { ServiceInventoryParts } from './ServiceInventoryParts';
 
 export function ServiceOrders({
+  storageScope,
   receiptSettings,
   onNotice,
   onCashShift,
@@ -107,6 +108,7 @@ export function ServiceOrders({
   canManageStockParts = false,
   onInventoryChanged,
 }: {
+  storageScope: string;
   receiptSettings: ReceiptSettings;
   onNotice: (text: string) => void;
   onCashShift: (shift: any) => void;
@@ -115,9 +117,16 @@ export function ServiceOrders({
   canManageStockParts?: boolean;
   onInventoryChanged?: (state: unknown) => void;
 }) {
+  const cacheKey = ORDERS_CACHE + ':' + storageScope;
+  const queueKey = ORDERS_QUEUE + ':' + storageScope;
+  const cacheOrders = (list:any[]) => saveLocal(cacheKey,list.map(order=>({
+    id:order.id, order_number:order.order_number, customer_name:order.customer_name,
+    customer_phone:order.customer_phone, device_type:order.device_type, device_brand:order.device_brand,
+    device_model:order.device_model, status:order.status, created_at:order.created_at,
+  })));
   const [stockPartsOpen, setStockPartsOpen] = useState(false);
   const [orders, setOrders] = useState<any[]>(() =>
-      typeof window === 'undefined' ? [] : local(ORDERS_CACHE, []),
+      typeof window === 'undefined' ? [] : local(cacheKey, []),
     ),
     [search, setSearch] = useState(''),
     [status, setStatus] = useState(''),
@@ -156,7 +165,7 @@ export function ServiceOrders({
       const data: any = await response.json();
       if (!response.ok) throw new Error(data.error);
       setOrders(data.orders || []);
-      saveLocal(ORDERS_CACHE, data.orders || []);
+      cacheOrders(data.orders || []);
       if (selected)
         setSelected(
           (data.orders || []).find((item: any) => item.id === selected.id) ||
@@ -210,8 +219,8 @@ export function ServiceOrders({
       if (createdOrder && form.printReceipt) setAutoPrintOrderId(Number(createdOrder.id));
     } catch (error: any) {
       if (!form.devicePassword && (!navigator.onLine || String(error.message).includes('fetch'))) {
-        const queued = [...local<any[]>(ORDERS_QUEUE, []), payload];
-        saveLocal(ORDERS_QUEUE, queued);
+        const queued = [...local<any[]>(queueKey, []), payload];
+        saveLocal(queueKey, queued);
         const temporary = {
           id: -Date.now(),
           order_number: `PEND-${queued.length}`,
@@ -230,7 +239,7 @@ export function ServiceOrders({
         };
         const next = [temporary, ...orders];
         setOrders(next);
-        saveLocal(ORDERS_CACHE, next);
+        cacheOrders(next);
         setCreating(false);
         setForm(emptyForm);
         onNotice(
@@ -252,11 +261,11 @@ export function ServiceOrders({
   }, [selected, autoPrintOrderId]);
   useEffect(() => {
     const sync = async () => {
-      const queued = local<any[]>(ORDERS_QUEUE, []);
+      const queued = local<any[]>(queueKey, []);
       if (!navigator.onLine || !queued.length) return;
       try {
         for (const item of queued) await api(item);
-        saveLocal(ORDERS_QUEUE, []);
+        saveLocal(queueKey, []);
         onNotice(
           `${queued.length} orden${queued.length === 1 ? '' : 'es'} de servicio sincronizada${queued.length === 1 ? '' : 's'}.`,
         );
@@ -690,6 +699,7 @@ export function ServiceOrders({
       )}
       {statusModal && selected && (
         <StatusModal
+          isOwner={isOwner}
           status={statusModal}
           order={selected}
           close={() => setStatusModal('')}
@@ -910,6 +920,7 @@ export function ServiceOrderExit({
       )}
       {confirming && selected && (
         <StatusModal
+          isOwner={false}
           status="Entregado"
           order={selected}
           close={() => setConfirming(false)}
@@ -1444,7 +1455,7 @@ function PaymentModal({ order, close, save, busy }: any) {
   );
 }
 
-function StatusModal({ status, order, close, save, busy }: any) {
+function StatusModal({ status, order, close, save, busy, isOwner = false }: any) {
   const [commissionPercent, setLivePercent] = useState<number | null>(null),
     [commissionError, setCommissionError] = useState('');
   useEffect(() => {
@@ -1469,7 +1480,7 @@ function StatusModal({ status, order, close, save, busy }: any) {
           throw Error(
             d.error || 'Configura el porcentaje en Pago de técnicos.',
           );
-        if (active) setLivePercent(Number(d.commissionPercent));
+        if (active) setLivePercent(isOwner ? Number(d.commissionPercent) : 0);
       })
       .catch((e) => {
         if (active) setCommissionError(e.message);
@@ -1477,7 +1488,7 @@ function StatusModal({ status, order, close, save, busy }: any) {
     return () => {
       active = false;
     };
-  }, [status, order.technician_user_id]);
+  }, [status, order.technician_user_id, isOwner]);
 
   const [note, setNote] = useState(''),
     [recipient, setRecipient] = useState(''),
@@ -1534,7 +1545,7 @@ function StatusModal({ status, order, close, save, busy }: any) {
                   placeholder="Ej. 250000"
                 />
               </label>
-              <label>
+              {isOwner && <label>
                 Costo real de repuestos
                 <input
                   inputMode="numeric"
@@ -1544,7 +1555,7 @@ function StatusModal({ status, order, close, save, busy }: any) {
                   }
                   placeholder="0"
                 />
-              </label>
+              </label>}
               <section className="service-wide service-delivery-charge">
                 <div className="service-delivery-charge-heading">
                   <span>COBRAR AL CLIENTE AHORA</span>
@@ -1578,7 +1589,7 @@ function StatusModal({ status, order, close, save, busy }: any) {
                   ))}
                 </section>
               )}
-              <details className="service-wide service-delivery-internal">
+              {isOwner && <details className="service-wide service-delivery-internal">
                 <summary>Información interna de la reparación</summary>
                 <div className="service-settlement">
                   <span>Técnico que tomó la reparación</span>
@@ -1597,7 +1608,7 @@ function StatusModal({ status, order, close, save, busy }: any) {
                       : money.format(commission)}
                   </b>
                 </div>
-              </details>
+              </details>}
               {balanceToCollect > 0 && <label>
                 Medio de pago del saldo a cobrar
                 <select

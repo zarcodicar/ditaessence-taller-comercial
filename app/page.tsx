@@ -12,13 +12,14 @@ import { CashManagement } from './CashManagement';
 import { SalesHistory } from './SalesHistory';
 import { NotificationBell, NotificationsCenter, type PosNotification } from './NotificationsCenter';
 import { PwaInstallButton } from './PwaInstall';
+import { publicFinancialFields } from './financial-visibility';
 import { ServiceOrders } from './ServiceOrders';
 import { EmployeePayroll } from './EmployeePayroll';
 import { ReturnsAdjustments } from './ReturnsAdjustments';
 import { DEFAULT_RECEIPT_SETTINGS, receiptSettings as normalizeReceiptSettings, type ReceiptSettings } from './receipt-settings';
 
-type Product = { id: number; name: string; sku: string; barcode?: string; price: number; cost?: number; stock: number; min: number; category: string; image?: string; archivedAt?: string; usage?: "both" | "sale" | "repair" };
-type Permission = 'Punto de venta' | 'Inventario' | 'Recibir mercancía' | 'Ajustar existencias' | 'Archivar productos' | 'Consultar movimientos de inventario' | 'Importar inventario' | 'Exportar inventario' | 'Editar costos y precios' | 'Editar productos' | 'Gestionar repuestos de inventario' | 'Caja y movimientos' | 'Ventas' | 'Anular ventas' | 'Órdenes de servicio' | 'Devoluciones y ajustes' | 'Registrar devoluciones' | 'Reportes' | 'Ver costos y márgenes' | 'Ver indicadores financieros';
+type Product = { id: number; name: string; sku: string; barcode?: string; price: number; cost?: number; valuationRef?: string; stock: number; min: number; category: string; image?: string; archivedAt?: string; usage?: "both" | "sale" | "repair" };
+type Permission = 'Punto de venta' | 'Inventario' | 'Recibir mercancía' | 'Ajustar existencias' | 'Archivar productos' | 'Consultar movimientos de inventario' | 'Importar inventario' | 'Exportar inventario' | 'Editar costos y precios' | 'Editar productos' | 'Gestionar repuestos de inventario' | 'Caja y movimientos' | 'Ventas' | 'Anular ventas' | 'Órdenes de servicio' | 'Devoluciones y ajustes' | 'Registrar devoluciones' | 'Reportes' | 'Exportar reportes' | 'Ver costos y márgenes' | 'Ver indicadores financieros';
 type Repair = { id: string; customer: string; phone: string; device: string; problem: string; tech: string; status: 'Recibido' | 'Diagnóstico' | 'En reparación' | 'Listo'; total: number; deposit: number };
 type OfflineSale = { clientId: string; shiftId: number; offline: boolean; sale: any };
 
@@ -27,14 +28,37 @@ const localDateKey = (date: Date) => `${date.getFullYear()}-${String(date.getMon
 const initialProducts: Product[] = [];
 const initialRepairs: Repair[] = [];
 const categoryNames = (_products: Product[], saved: string[] = []) => Array.from(new Set(saved.map(value => String(value || '').trim()).filter(value => value && value !== 'Sin categoría'))).sort((a, b) => a.localeCompare(b, 'es'));
-const OFFLINE_SNAPSHOT = 'cellhouse-offline-snapshot-v1';
-const OFFLINE_SALES = 'cellhouse-offline-sales-v1';
+const OFFLINE_SNAPSHOT = 'cellhouse-offline-snapshot-v2';
+const OFFLINE_SALES = 'cellhouse-offline-sales-v2';
+const PENDING_LOGOUT = 'cellhouse-offline-logout-v2';
+const sendLogout = () => fetch('/api/auth',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'logout'})});
+const saleQueueKey = (account: { id:number; businessId?:number }) => scopedStorageKey(OFFLINE_SALES) + ':' + (account.businessId || 1) + ':' + account.id;
+
+function purgeLegacyStorage() {
+  try {
+    const keys = Object.keys(window.localStorage);
+    for (const key of keys.filter(key=>key.startsWith('cellhouse-offline-sales-v1:'))) {
+      const suffix=key.slice('cellhouse-offline-sales-v1:'.length);
+      const snapshot=localValue<any>('cellhouse-offline-snapshot-v1:'+suffix,null);
+      const entries=publicFinancialFields(localValue(key,[]),false,false);
+      if (entries.length) {
+        const base=OFFLINE_SALES+':'+suffix;
+        const target=snapshot?.account?.id ? base+':'+(snapshot.account.businessId || 1)+':'+snapshot.account.id : base+':sin-usuario';
+        const latest=localValue<OfflineSale[]>(target,[]);
+        const merged=new Map([...latest,...entries].map(entry=>[entry.clientId,entry]));
+        window.localStorage.setItem(target,JSON.stringify([...merged.values()]));
+      }
+      window.localStorage.removeItem(key);
+    }
+    for (const key of keys.filter(key=>key.startsWith('cellhouse-offline-snapshot-v1:') || key === 'cellhouse-service-orders-v1')) window.localStorage.removeItem(key);
+  } catch { /* Se vuelve a intentar al abrir la aplicación. */ }
+}
 const scopedStorageKey = (key: string) => {
   if (typeof window === 'undefined') return `${key}:default`;
   const code = new URLSearchParams(window.location.search).get('business')?.trim().toUpperCase() || 'default';
   return `${key}:${code}`;
 };
-const businessStateSignature = (products: Product[], sales: any[], categories: string[], receiptSettings: ReceiptSettings) => JSON.stringify({ products, sales, categories, receiptSettings });
+const businessStateSignature = (products: Product[], sales: any[], categories: string[], receiptSettings: ReceiptSettings) => JSON.stringify({ products:products.map(({valuationRef,...product})=>product), sales, categories, receiptSettings });
 
 function localValue<T>(key: string, fallback: T): T {
   if (typeof window === 'undefined') return fallback;
@@ -83,13 +107,14 @@ export default function Home() {
   const [showRepair, setShowRepair] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [online, setOnline] = useState(() => typeof navigator === 'undefined' || navigator.onLine);
-  const [pendingSales, setPendingSales] = useState<OfflineSale[]>(() => localValue(scopedStorageKey(OFFLINE_SALES), []));
+  const [pendingSales, setPendingSales] = useState<OfflineSale[]>([]);
   const syncingSales = useRef(false);
   const savingBusiness = useRef(false);
   const saveQueued = useRef(false);
   const lastSavedState = useRef('');
   const [saveCycle, setSaveCycle] = useState(0);
   const serverUpdatedAt = useRef('');
+  const lastValuationRefresh = useRef(Date.now());
   const [repairForm, setRepairForm] = useState({ customer: '', phone: '', device: '', problem: '', deposit: '' });
   const nav = [{ label: 'Punto de venta', icon: <ShoppingBag /> }, { label: 'Caja y movimientos', icon: <ReceiptText /> }, { label: 'Ventas', icon: <ReceiptText /> }, { label: 'Inventario', icon: <Box /> }, { label: 'Órdenes de servicio', icon: <Wrench /> }, { label: 'Devoluciones y ajustes', icon: <Undo2 /> }, ...(activeRole === 'owner' ? [{ label: 'Pago de técnicos', icon: <Wrench /> }] : []), { label: 'Reportes', icon: <BarChart3 /> }, ...(activeRole === 'owner' ? [{ label: 'Notificaciones', icon: <Bell /> }] : [])];
   const workerPermissions: Permission[] = ['Punto de venta', 'Inventario', 'Caja y movimientos'];
@@ -107,15 +132,20 @@ export default function Home() {
     return () => { window.removeEventListener('online', connected); window.removeEventListener('offline', disconnected); };
   }, []);
   useEffect(() => {
+    purgeLegacyStorage();
     const cached = localValue<any>(scopedStorageKey(OFFLINE_SNAPSHOT), null);
     const params = new URLSearchParams(window.location.search);
     const demoRequested = params.get('demo') === '1';
     setIsDemo(demoRequested);
     const requestedBusinessCode = params.get('business')?.trim() || '';
-    const openSession = demoRequested
+    const openSession: Promise<Response | undefined> = demoRequested
       ? fetch('/api/auth', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'demo-login' }) })
-      : Promise.resolve();
-    openSession.then(response => {
+      : Promise.resolve(undefined);
+    const preflight = localValue(PENDING_LOGOUT,false) && !demoRequested ? sendLogout().then(response=>{
+      if (!response.ok) throw new Error('Sesión pendiente de cerrar');
+      saveLocal(PENDING_LOGOUT,false);
+    }) : Promise.resolve();
+    preflight.then(()=>openSession).then(response => {
       if (response && !response.ok) throw new Error('No fue posible abrir la demostración');
       return fetch(`/api/auth${requestedBusinessCode ? `?business=${encodeURIComponent(requestedBusinessCode)}` : ''}`, { cache: 'no-store' });
     }).then(async response => {
@@ -124,6 +154,7 @@ export default function Home() {
     }).then(data => {
       if (!data.user && data.accessStatus === 'suspended') setAccessError('Tu acceso está suspendido. Actualiza tu método de pago o comunícate con DitaEssence para reactivarlo.');
       else if (data.user) setAccessError('');
+      if (!data.user) saveLocal(scopedStorageKey(OFFLINE_SNAPSHOT),null);
       setAccount(data.user);
       setWorkers(data.workers || []);
       setNotifications(data.notifications || []);
@@ -131,7 +162,9 @@ export default function Home() {
       if (data.businessState) {
         serverUpdatedAt.current = data.businessState.updatedAt || '';
         const loadedProducts = data.businessState.products || [];
-        const merged = mergePendingSales(loadedProducts, data.businessState.sales || [], localValue(scopedStorageKey(OFFLINE_SALES), []));
+        const pending = data.user ? localValue<OfflineSale[]>(saleQueueKey(data.user),[]) : [];
+        setPendingSales(pending);
+        const merged = mergePendingSales(loadedProducts, data.businessState.sales || [], pending);
         setProducts(merged.products);
         setSalesHistory(merged.sales);
         setCategories(categoryNames(loadedProducts, data.businessState.categories || []));
@@ -142,8 +175,10 @@ export default function Home() {
       setBusinessReady(Boolean(data.user));
       setAuthReady(true);
     }).catch(() => {
-      if (cached?.account) {
-        const merged = mergePendingSales(cached.products || [], cached.sales || [], localValue(scopedStorageKey(OFFLINE_SALES), []));
+      if (!localValue(PENDING_LOGOUT,false) && !navigator.onLine && cached?.account && Date.now() < Number(cached.validUntil)) {
+        const pending=localValue<OfflineSale[]>(saleQueueKey(cached.account),[]);
+        setPendingSales(pending);
+        const merged = mergePendingSales(cached.products || [], [], pending);
         setAccount(cached.account);
         setWorkers(cached.workers || []);
         setNotifications(cached.notifications || []);
@@ -162,10 +197,16 @@ export default function Home() {
     });
   }, []);
   useEffect(() => {
-    if (!businessReady || !account) return;
-    const offlineProducts = products.map(product => ({ ...product, image: '' }));
-    saveLocal(scopedStorageKey(OFFLINE_SNAPSHOT), { account, workers, notifications, cashShift, products: offlineProducts, sales: salesHistory, categories, receiptSettings });
-  }, [account, businessReady, cashShift, categories, notifications, products, receiptSettings, salesHistory, workers]);
+    if (!businessReady || !account || !online || account.offlineOnly || pendingSales.length) return;
+    if (account.role!=='owner' && !account.permissions?.includes('Punto de venta')) {
+      saveLocal(scopedStorageKey(OFFLINE_SNAPSHOT),null);
+      return;
+    }
+    const offlineProducts = products.map(product => ({ ...publicFinancialFields(product,false,false), image: '' }));
+    const offlineAccount = { id:account.id, businessId:account.businessId, name:account.name, role:'worker', offlineOnly:true, permissions:['Punto de venta'] };
+    const offlineShift = cashShift ? { id:cashShift.id, status:cashShift.status, opened_at:cashShift.opened_at } : null;
+    saveLocal(scopedStorageKey(OFFLINE_SNAPSHOT), { account:offlineAccount, validUntil:Date.now()+12*60*60*1000, cashShift:offlineShift, products:offlineProducts, categories, receiptSettings });
+  }, [account, businessReady, cashShift, categories, online, pendingSales.length, products, receiptSettings]);
   useEffect(() => {
     if (!businessReady || !account || !online || pendingSales.length || syncingSales.current) return;
     const snapshot = businessStateSignature(products, salesHistory, categories, receiptSettings);
@@ -179,7 +220,14 @@ export default function Home() {
           throw { message: details.error || 'No fue posible guardar los cambios del negocio.', conflict: response.status === 409 };
         }
         return response.json();
-      }).then(data => { serverUpdatedAt.current = data.updatedAt || serverUpdatedAt.current; lastSavedState.current = snapshot; }).catch(async (error: any) => {
+      }).then(data => {
+        serverUpdatedAt.current = data.updatedAt || serverUpdatedAt.current;
+        lastSavedState.current = snapshot;
+        if (data.businessState?.products) {
+          const references = new Map<number,string | undefined>(data.businessState.products.map((product:Product)=>[product.id,product.valuationRef]));
+          setProducts(current=>current.map(product=>references.has(product.id) ? {...product,valuationRef:references.get(product.id)} : product));
+        }
+      }).catch(async (error: any) => {
         if (error?.conflict) {
           try {
             const businessCode = new URLSearchParams(window.location.search).get('business')?.trim() || '';
@@ -213,7 +261,7 @@ export default function Home() {
       if (syncingSales.current) return;
       syncingSales.current = true;
       try {
-        const queued = localValue<OfflineSale[]>(scopedStorageKey(OFFLINE_SALES), []);
+        const queued = localValue<OfflineSale[]>(saleQueueKey(account), []);
         if (!queued.length) { setPendingSales([]); return; }
         const response = await fetch('/api/auth', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'sync-sales', sales: queued }) });
         const data = await response.json();
@@ -221,9 +269,9 @@ export default function Home() {
         const completed = new Set((data.businessState?.synced || []).map((item: any) => item.clientId));
         // A sale may have been queued while this request was in flight. Always
         // remove completed entries from the latest local queue so it cannot be lost.
-        const latestQueue = localValue<OfflineSale[]>(scopedStorageKey(OFFLINE_SALES), []);
+        const latestQueue = localValue<OfflineSale[]>(saleQueueKey(account), []);
         const remaining = latestQueue.filter(entry => !completed.has(entry.clientId));
-        saveLocal(scopedStorageKey(OFFLINE_SALES), remaining);
+        saveLocal(saleQueueKey(account), remaining);
         setPendingSales(remaining);
         serverUpdatedAt.current = data.businessState?.updatedAt || serverUpdatedAt.current;
         setProducts(data.businessState?.products || []);
@@ -249,11 +297,13 @@ export default function Home() {
         const requestedBusinessCode = new URLSearchParams(window.location.search).get('business')?.trim() || '';
         const response = await fetch(`/api/auth${requestedBusinessCode ? `?business=${encodeURIComponent(requestedBusinessCode)}` : ''}`, { cache: 'no-store' });
         if (!response.ok) return;
-        const data = await response.json();
+        const data = await response.json() as { user?: { id:number; businessId:number; role:'owner'|'worker'; permissions:string[] }; businessState?: any; accessStatus?: string; cashShift?: any; workers?: any[]; notifications?: any[] };
         if (!data.user) {
           setAccessError(data.accessStatus === 'suspended'
             ? 'Tu acceso está suspendido. Actualiza tu método de pago o comunícate con DitaEssence para reactivarlo.'
             : 'Tu sesión finalizó. Inicia sesión nuevamente para continuar.');
+          saveLocal(scopedStorageKey(OFFLINE_SNAPSHOT),null);
+          setPendingSales([]);
           setBusinessReady(false);
           setAccount(null);
           setProducts([]);
@@ -267,7 +317,26 @@ export default function Home() {
           return;
         }
         const remoteUpdate = data.businessState?.updatedAt || '';
-        if (!remoteUpdate || remoteUpdate === serverUpdatedAt.current) return;
+        const identityChanged = Number(data.user.id)!==Number(account.id) || Number(data.user.businessId)!==Number(account.businessId);
+        const permissionsChanged = Boolean(account.offlineOnly) || data.user.role!==account.role || JSON.stringify(data.user.permissions)!==JSON.stringify(account.permissions);
+        if (identityChanged || permissionsChanged) {
+          setAccount(data.user);
+          setActiveRole(data.user.role==='owner'?'owner':'worker');
+          setSection('Punto de venta');
+          setCart({});
+          setCartPrices({});
+          setPendingSales(localValue(saleQueueKey(data.user),[]));
+          saveLocal(scopedStorageKey(OFFLINE_SNAPSHOT),null);
+        }
+        if (!remoteUpdate) return;
+        if (!identityChanged && !permissionsChanged && remoteUpdate === serverUpdatedAt.current) {
+          if (pendingSales.length || Date.now()-lastValuationRefresh.current < 60*60*1000) return;
+          const references = new Map<number,string | undefined>(data.businessState.products.map((product:Product)=>[product.id,product.valuationRef]));
+          setProducts(current=>current.map(product=>references.has(product.id) ? {...product,valuationRef:references.get(product.id)} : product));
+          lastValuationRefresh.current=Date.now();
+          return;
+        }
+        lastValuationRefresh.current=Date.now();
         serverUpdatedAt.current = remoteUpdate;
         const loadedProducts = data.businessState.products || [];
         setProducts(loadedProducts);
@@ -284,7 +353,7 @@ export default function Home() {
     const interval = window.setInterval(() => void refresh(), 10000);
     document.addEventListener('visibilitychange', onVisible);
     return () => { window.clearInterval(interval); document.removeEventListener('visibilitychange', onVisible); };
-  }, [account, businessReady, online]);
+  }, [account, businessReady, online, pendingSales.length]);
   const cashOpen = Boolean(cashShift);
   const todayLabel = new Intl.DateTimeFormat('es-CO', { weekday: 'long', day: 'numeric', month: 'long', timeZone: section === 'Órdenes de servicio' ? 'America/Bogota' : undefined }).format(new Date());
   const lines = products.filter((p) => cart[p.id]);
@@ -323,7 +392,7 @@ export default function Home() {
     setNotice('Venta anulada. Los ajustes quedaron registrados.');
   }
   const checkoutAttempt = useRef<{ key: string; id: string } | null>(null);
-  const addSale = async (payment = 'Efectivo', soldItems = lines.map((p) => ({ id: p.id, name: p.name, qty: cart[p.id], price: cartPrices[p.id] ?? p.price, originalPrice: p.price, discount: Math.max(0, p.price - (cartPrices[p.id] ?? p.price)), isGift: (cartPrices[p.id] ?? p.price) === 0, cost: p.cost || 0 })), paymentBreakdown: Record<string, number> = { [payment]: total }, cashExchange?: { cashTendered: number; change: number }) => {
+  const addSale = async (payment = 'Efectivo', soldItems = lines.map((p) => ({ id: p.id, name: p.name, qty: cart[p.id], price: cartPrices[p.id] ?? p.price, originalPrice: p.price, discount: Math.max(0, p.price - (cartPrices[p.id] ?? p.price)), isGift: (cartPrices[p.id] ?? p.price) === 0, valuationRef: p.valuationRef })), paymentBreakdown: Record<string, number> = { [payment]: total }, cashExchange?: { cashTendered: number; change: number }) => {
     if (!lines.length) return false;
     if (!cashOpen) { setNotice('La caja está cerrada. Abre caja antes de registrar cualquier venta.'); return false; }
     const serializedSale = soldItems.some((item: any) => item.unitIdentifiers?.length);
@@ -335,7 +404,7 @@ export default function Home() {
     }
     const clientId = checkoutAttempt.current.id;
     const lastNumber = salesHistory.reduce((highest, sale) => Math.max(highest, Number(String(sale.number || '').replace(/\D/g, '')) || 0), 0);
-    const sale = { clientId, number: `V-${String(lastNumber + 1).padStart(5, '0')}`, createdAt: saleMoment.toISOString(), date: localDateKey(saleMoment), payment, paymentBreakdown, total, items: soldItems, actorName: account.name, ...cashExchange };
+    const sale = { clientId, actorUserId:Number(account.id), number: `V-${String(lastNumber + 1).padStart(5, '0')}`, createdAt: saleMoment.toISOString(), date: localDateKey(saleMoment), payment, paymentBreakdown, total, items: soldItems, actorName: account.name, ...cashExchange };
     const cashReceived = Number(paymentBreakdown.Efectivo || 0);
     const entry: OfflineSale = { clientId, shiftId: Number(cashShift.id), offline: false, sale };
     // When another synchronization is active, append this sale to the durable
@@ -364,10 +433,10 @@ export default function Home() {
       } catch { /* Se conserva localmente justo debajo. */ }
     }
     if (serializedSale) { setNotice('No se pudo confirmar la unidad. Reintenta con la conexión activa.'); return false; }
-    const pendingEntry = { ...entry, offline: true };
-    const nextPending = [...localValue<OfflineSale[]>(scopedStorageKey(OFFLINE_SALES), []), pendingEntry];
+    const pendingEntry:OfflineSale = { ...entry, sale:publicFinancialFields(entry.sale,false,false), offline: true };
+    const nextPending = [...localValue<OfflineSale[]>(saleQueueKey(account), []), pendingEntry];
     try {
-      window.localStorage.setItem(scopedStorageKey(OFFLINE_SALES), JSON.stringify(nextPending));
+      window.localStorage.setItem(saleQueueKey(account), JSON.stringify(nextPending));
     } catch {
       setNotice('No pudimos guardar la venta en este dispositivo. Conservamos el carrito para que reintentes al recuperar la conexión.');
       return false;
@@ -392,8 +461,8 @@ export default function Home() {
   const changeRepair = (id: string) => setRepairs((old) => old.map((r) => r.id === id ? { ...r, status: r.status === 'Recibido' ? 'Diagnóstico' : r.status === 'Diagnóstico' ? 'En reparación' : r.status === 'En reparación' ? 'Listo' : 'Listo' } : r));
 
   if (!authReady) return isDemo ? <main className="auth-shell demo-boot" aria-label="Abriendo demostración" /> : <main className="auth-shell"><div className="auth-card"><img className="auth-brand" src="/ditapos-logo-oficial.png" alt="DitaPOS" /><b>DTC Stage</b><p>Preparando acceso seguro…</p></div></main>;
-  if (!account) return <Login initialError={accessError} onLogin={(user, activeShift, sessionData) => { const loadedProducts = sessionData?.businessState?.products || []; const loadedSales = sessionData?.businessState?.sales || []; const loadedCategories = categoryNames(loadedProducts, sessionData?.businessState?.categories || []); const loadedSettings = normalizeReceiptSettings(sessionData?.businessState?.receiptSettings); serverUpdatedAt.current = sessionData?.businessState?.updatedAt || ''; lastSavedState.current = businessStateSignature(loadedProducts, loadedSales, loadedCategories, loadedSettings); setAccessError(''); setAccount(user); setActiveRole(user.role === 'worker' ? 'worker' : 'owner'); setCashShift(activeShift || null); setWorkers(sessionData?.workers || []); setNotifications(sessionData?.notifications || []); setProducts(loadedProducts); setSalesHistory(loadedSales); setCategories(loadedCategories); setReceiptSettings(loadedSettings); setBusinessReady(true); }} />;
-  const logout = async () => { try { await fetch('/api/auth', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'logout' }) }); } catch { /* También permite salir sin conexión. */ } window.localStorage.removeItem(scopedStorageKey(OFFLINE_SNAPSHOT)); window.localStorage.removeItem(scopedStorageKey(OFFLINE_SALES)); setBusinessReady(false); setAccount(null); setProducts([]); setCategories([]); setReceiptSettings(DEFAULT_RECEIPT_SETTINGS); setSalesHistory([]); setCart({}); setCartPrices({}); };
+  if (!account) return <Login initialError={accessError} onLogin={(user, activeShift, sessionData) => { const loadedProducts = sessionData?.businessState?.products || []; const loadedSales = sessionData?.businessState?.sales || []; const loadedCategories = categoryNames(loadedProducts, sessionData?.businessState?.categories || []); const loadedSettings = normalizeReceiptSettings(sessionData?.businessState?.receiptSettings); serverUpdatedAt.current = sessionData?.businessState?.updatedAt || ''; lastSavedState.current = businessStateSignature(loadedProducts, loadedSales, loadedCategories, loadedSettings); setAccessError(''); saveLocal(PENDING_LOGOUT,false); setPendingSales(localValue(saleQueueKey(user),[])); setAccount(user); setActiveRole(user.role === 'worker' ? 'worker' : 'owner'); setCashShift(activeShift || null); setWorkers(sessionData?.workers || []); setNotifications(sessionData?.notifications || []); setProducts(loadedProducts); setSalesHistory(loadedSales); setCategories(loadedCategories); setReceiptSettings(loadedSettings); setBusinessReady(true); }} />;
+  const logout = async () => { saveLocal(PENDING_LOGOUT,true); try { if ((await sendLogout()).ok) saveLocal(PENDING_LOGOUT,false); } catch { /* Se cierra en el servidor al volver a conectarse. */ } window.localStorage.removeItem(scopedStorageKey(OFFLINE_SNAPSHOT)); setPendingSales([]); setBusinessReady(false); setAccount(null); setProducts([]); setCategories([]); setReceiptSettings(DEFAULT_RECEIPT_SETTINGS); setSalesHistory([]); setCart({}); setCartPrices({}); };
   return <main className="app-shell min-h-screen bg-[#f5f7fa] text-slate-950">
     <aside className="fixed inset-y-0 left-0 z-20 hidden w-64 border-r border-slate-800 bg-[#101827] p-5 text-slate-300 lg:flex lg:flex-col">
       <div className="mb-10 flex items-center gap-3 px-2"><img className="system-logo size-10" src="/ditapos-logo-oficial.png" alt="DitaPOS" /><div><p className="font-bold text-white">{receiptSettings.businessName || 'DTC Stage'}</p><p className="text-xs text-slate-400">Servicio técnico y dispositivos</p></div></div>
@@ -425,10 +494,10 @@ export default function Home() {
           if (!response.ok || !result.businessState) throw new Error(result.error || "No fue posible guardar las unidades.");
           applyBusinessState(result.businessState);
         }} update={(product) => setProducts((old) => old.map((p) => p.id === product.id ? product : p))} remove={(id) => setProducts((old) => old.filter((p) => p.id !== id))} />}
-        {section === 'Órdenes de servicio' && <ServiceOrders inventoryProducts={products} canManageStockParts={online && (activeRole === 'owner' || currentWorkerPermissions.includes('Gestionar repuestos de inventario'))} onInventoryChanged={applyBusinessState} receiptSettings={receiptSettings} onNotice={setNotice} onCashShift={setCashShift} isOwner={activeRole === 'owner'} />}
+        {section === 'Órdenes de servicio' && <ServiceOrders key={saleQueueKey(account)} storageScope={saleQueueKey(account)} inventoryProducts={products} canManageStockParts={online && (activeRole === 'owner' || currentWorkerPermissions.includes('Gestionar repuestos de inventario'))} onInventoryChanged={applyBusinessState} receiptSettings={receiptSettings} onNotice={setNotice} onCashShift={setCashShift} isOwner={activeRole === 'owner'} />}
         {section === 'Devoluciones y ajustes' && <ReturnsAdjustments isOwner={activeRole === 'owner'} canRegister={activeRole === 'owner' || currentWorkerPermissions.includes('Registrar devoluciones')} receiptSettings={receiptSettings} onNotice={setNotice} onCashShift={setCashShift} onBusinessState={(state: any) => { if (state) applyBusinessState(state); }} />}
         <div className={section === 'Caja y movimientos' ? '' : 'hidden'}><CashManagement shift={cashShift} paper={receiptSettings.paper} canSeeFinancials={Boolean(cashShift && cashShift.opening_amount !== undefined)} canManageCash={activeRole === 'owner'} canRecordMovements={activeRole === 'owner' || currentWorkerPermissions.includes('Caja y movimientos')} onShiftChange={setCashShift} onNotice={setNotice} /></div>
-        {section === 'Reportes' && <ReportsDashboard products={products} sales={salesHistory} />}
+        {section === 'Reportes' && <ReportsDashboard />}
         {section === 'Pago de técnicos' && activeRole === 'owner' && <EmployeePayroll onNotice={setNotice} onCashShift={setCashShift} receiptSettings={receiptSettings} />}
         {section === 'Notificaciones' && activeRole === 'owner' && <NotificationsCenter notifications={notifications} onMarkRead={async (ids) => { const response = await fetch('/api/auth', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'mark-notifications-read', ids }) }); if (!response.ok) return; const markedAt = new Date().toISOString(); setNotifications(old => old.map(item => !ids || ids.includes(item.id) ? { ...item, read_at: markedAt } : item)); }} onDelete={async (id) => { const response = await fetch('/api/auth', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'delete-notification', id }) }); if (response.ok) setNotifications(old => old.filter(item => item.id !== id)); }} />}
         {section === 'Configuración' && activeRole === 'owner' && <Config4 account={account} setAccount={setAccount} notice={setNotice} workers={workers} setWorkers={setWorkers} receiptSettings={receiptSettings} setReceiptSettings={setReceiptSettings} />}
@@ -492,14 +561,14 @@ function Login({ onLogin, initialError = '' }: { onLogin: (user: any, cashShift?
 }
 function Config2({ notice, workers, setWorkers }: any) {
   const [form, setForm] = useState({ name: '', username: '', password: '', permissions: ['Punto de venta', 'Inventario', 'Caja y movimientos'] as Permission[] }); const [saving, setSaving] = useState(false);
-  const options: { value: Permission; label: string; text: string }[] = [{ value: 'Punto de venta', label: 'Punto de venta', text: 'Escanear y cobrar' }, { value: 'Inventario', label: 'Inventario', text: 'Consultar productos y existencias' }, ...(['Editar productos','Editar costos y precios','Ajustar existencias','Archivar productos','Consultar movimientos de inventario','Importar inventario','Exportar inventario'] as Permission[]).map(value => ({value,label:value,text:'Permiso independiente de Inventario'})), { value: 'Recibir mercancía', label: 'Recibir mercancía', text: 'Registrar entradas de productos existentes desde Inventario' }, { value: 'Gestionar repuestos de inventario', label: 'Gestionar repuestos de inventario', text: 'Registrar consumos y retornos físicos desde Órdenes de servicio' }, { value: 'Caja y movimientos', label: 'Caja y movimientos', text: 'Abrir y cerrar su turno' }, { value: 'Ventas', label: 'Ventas', text: 'Consultar y exportar el historial' }, { value: 'Anular ventas', label: 'Anular ventas', text: 'Requiere acceso a Ventas. Registra anulaciones con motivo y trazabilidad.' }, { value: 'Órdenes de servicio', label: 'Órdenes de servicio', text: 'Recibir equipos, actualizar estados y registrar pagos' }, { value: 'Devoluciones y ajustes', label: 'Devoluciones y ajustes', text: 'Consultar devoluciones y comprobantes' }, { value: 'Registrar devoluciones', label: 'Registrar devoluciones', text: 'Registrar reintegros con los medios autorizados' }, { value: 'Reportes', label: 'Reportes', text: 'Ver resultados' }, { value: 'Ver costos y márgenes', label: 'Ver costos y márgenes', text: 'Costo y margen por producto' }, { value: 'Ver indicadores financieros', label: 'Ver indicadores financieros', text: 'Capital y balances' }];
+  const options: { value: Permission; label: string; text: string }[] = [{ value: 'Punto de venta', label: 'Punto de venta', text: 'Escanear y cobrar' }, { value: 'Inventario', label: 'Inventario', text: 'Consultar productos y existencias' }, ...(['Editar productos','Editar costos y precios','Ajustar existencias','Archivar productos','Consultar movimientos de inventario','Importar inventario','Exportar inventario'] as Permission[]).map(value => ({value,label:value,text:'Permiso independiente de Inventario'})), { value: 'Recibir mercancía', label: 'Recibir mercancía', text: 'Registrar entradas de productos existentes desde Inventario' }, { value: 'Gestionar repuestos de inventario', label: 'Gestionar repuestos de inventario', text: 'Registrar consumos y retornos físicos desde Órdenes de servicio' }, { value: 'Caja y movimientos', label: 'Caja y movimientos', text: 'Abrir y cerrar su turno' }, { value: 'Ventas', label: 'Ventas', text: 'Consultar y exportar el historial' }, { value: 'Anular ventas', label: 'Anular ventas', text: 'Requiere acceso a Ventas. Registra anulaciones con motivo y trazabilidad.' }, { value: 'Órdenes de servicio', label: 'Órdenes de servicio', text: 'Recibir equipos, actualizar estados y registrar pagos' }, { value: 'Devoluciones y ajustes', label: 'Devoluciones y ajustes', text: 'Consultar devoluciones y comprobantes' }, { value: 'Registrar devoluciones', label: 'Registrar devoluciones', text: 'Registrar reintegros con los medios autorizados' }, { value: 'Reportes', label: 'Reportes', text: 'Ver resultados' }, { value: 'Exportar reportes', label: 'Exportar reportes', text: 'Descargar reportes con los datos autorizados' }, { value: 'Ver costos y márgenes', label: 'Ver costos y márgenes', text: 'Costo y margen por producto' }, { value: 'Ver indicadores financieros', label: 'Ver indicadores financieros', text: 'Capital y balances' }];
   const toggle = (permission: Permission) => setForm(old => ({ ...old, permissions: old.permissions.includes(permission) ? old.permissions.filter(value => value !== permission) : [...old.permissions, permission] }));
   const create = async () => { setSaving(true); try { const response = await fetch('/api/auth', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'create-worker', ...form }) }); const data = await response.json(); if (!response.ok) throw new Error(data.error); setWorkers((old: any[]) => [...old, data.worker]); setForm({ name: '', username: '', password: '', permissions: ['Punto de venta', 'Inventario', 'Caja y movimientos'] }); notice('Trabajador creado. Ya puede iniciar sesión con sus datos.'); } catch (reason: any) { notice(reason.message || 'No se pudo crear el trabajador.'); } finally { setSaving(false); } };
   return <section className="settings-view"><div className="settings-heading"><div><h2>Configuración del propietario</h2><p>Crea cuentas reales para el equipo y controla tanto las secciones como la información sensible.</p></div><span><ShieldCheck /> Propietario</span></div><div className="settings-grid"><Panel title="Crear trabajador"><div className="settings-form"><Field label="Nombre del trabajador" value={form.name} onChange={name => setForm({ ...form, name })} placeholder="Ej. Valentina Pérez" autoComplete="off" /><NoAutofillField purpose="worker-user" label="Usuario" value={form.username} onChange={username => setForm({ ...form, username })} placeholder="Ej. valentina" /><NoAutofillField purpose="worker-password" label="Contraseña" value={form.password} onChange={password => setForm({ ...form, password })} placeholder="Mínimo 6 caracteres" type="password" /><b className="settings-label">Permisos</b><p className="settings-help">Con acceso a Inventario podrá ver costo y precio, agregar mercancía y categorías, pero nunca borrar productos.</p><div className="permissions-list">{options.map(option => <label key={option.value}><Switch checked={form.permissions.includes(option.value)} onCheckedChange={() => toggle(option.value)} /><span><b>{option.label}</b><small>{option.text}</small></span></label>)}</div><Button disabled={saving} onClick={create} className="settings-save"><UsersRound />{saving ? 'Creando…' : 'Crear trabajador'}</Button></div></Panel><Panel title="Acceso protegido"><div className="privacy-card"><LockKeyhole /><div><b>Cada persona inicia con su cuenta</b><p>El trabajador solo verá los módulos que selecciones. En Inventario puede consultar costos y precios para recibir mercancía y calcular descuentos, sin permiso para eliminar productos.</p></div></div></Panel></div><Panel title="Usuarios creados"><div className="settings-users"><div className="settings-user owner"><div><b>Propietario</b><small>Cuenta administradora · acceso total</small></div><span>Propietario</span></div>{workers.map((worker: any) => <div className="settings-user" key={worker.id}><div><b>{worker.name}</b><small>@{worker.username} · {worker.permissions.length} permisos</small></div><span>Trabajador</span></div>)}</div></Panel></section>;
 }
 function Config3({ notice, workers, setWorkers }: any) {
   const [selected, setSelected] = useState<any>(null); const [permissions, setPermissions] = useState<Permission[]>([]); const [name, setName] = useState(''); const [username, setUsername] = useState(''); const [password, setPassword] = useState(''); const [saving, setSaving] = useState(false);
-  const options: { value: Permission; label: string; text: string }[] = [{ value: 'Punto de venta', label: 'Punto de venta', text: 'Escanear y cobrar' }, { value: 'Inventario', label: 'Inventario', text: 'Agregar productos' }, { value: 'Caja y movimientos', label: 'Caja y movimientos', text: 'Abrir caja' }, { value: 'Ventas', label: 'Ventas', text: 'Consultar comprobantes' }, { value: 'Reportes', label: 'Reportes', text: 'Ver resultados' }, { value: 'Ver costos y márgenes', label: 'Ver costos y márgenes', text: 'Costo y margen por producto' }, { value: 'Ver indicadores financieros', label: 'Ver indicadores financieros', text: 'Capital y balances' }];
+  const options: { value: Permission; label: string; text: string }[] = [{ value: 'Punto de venta', label: 'Punto de venta', text: 'Escanear y cobrar' }, { value: 'Inventario', label: 'Inventario', text: 'Agregar productos' }, { value: 'Caja y movimientos', label: 'Caja y movimientos', text: 'Abrir caja' }, { value: 'Ventas', label: 'Ventas', text: 'Consultar comprobantes' }, { value: 'Reportes', label: 'Reportes', text: 'Ver resultados' }, { value: 'Exportar reportes', label: 'Exportar reportes', text: 'Descargar reportes con los datos autorizados' }, { value: 'Ver costos y márgenes', label: 'Ver costos y márgenes', text: 'Costo y margen por producto' }, { value: 'Ver indicadores financieros', label: 'Ver indicadores financieros', text: 'Capital y balances' }];
   const edit = (worker: any) => { setSelected(worker); setPermissions(worker.permissions || []); setName(worker.name); setUsername(worker.username); setPassword(''); };
   const toggle = (value: Permission) => setPermissions(old => old.includes(value) ? old.filter(item => item !== value) : [...old, value]);
   const save = async () => { if (!selected) return; setSaving(true); try { const response = await fetch('/api/auth', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'update-worker', workerId: selected.id, name, username, password, permissions }) }); const data = await response.json(); if (!response.ok) throw new Error(data.error); setWorkers((old: any[]) => old.map(worker => worker.id === selected.id ? { ...worker, name, username, permissions } : worker)); setSelected(null); notice(`Datos y permisos de ${name} guardados.`); } catch (reason: any) { notice(reason.message || 'No se pudieron guardar los cambios.'); } finally { setSaving(false); } };
@@ -577,7 +646,7 @@ function ReceiptSettingsPanel({ value, onSave, notice }: { value: ReceiptSetting
 
 function Config4({ account, setAccount, notice, workers, setWorkers, receiptSettings, setReceiptSettings }: any) {
   const [worker, setWorker] = useState<any>(null); const [form, setForm] = useState({ name:'', username:'', password:'', permissions: [] as Permission[] }); const [saving, setSaving] = useState(false);
-  const rights: Permission[] = ['Punto de venta','Inventario','Recibir mercancía','Ajustar existencias','Archivar productos','Consultar movimientos de inventario','Importar inventario','Exportar inventario','Editar costos y precios','Editar productos','Gestionar repuestos de inventario','Caja y movimientos','Ventas','Anular ventas','Órdenes de servicio','Devoluciones y ajustes','Registrar devoluciones','Reportes','Ver costos y márgenes','Ver indicadores financieros']; const select = (item:any) => { setWorker(item); setForm({ name:item.name, username:item.username, password:'', permissions:item.permissions || [] }); }; const toggle=(right:Permission)=>setForm(old=>({...old,permissions:old.permissions.includes(right)?old.permissions.filter(x=>x!==right):[...old.permissions,right]}));
+  const rights: Permission[] = ['Punto de venta','Inventario','Recibir mercancía','Ajustar existencias','Archivar productos','Consultar movimientos de inventario','Importar inventario','Exportar inventario','Editar costos y precios','Editar productos','Gestionar repuestos de inventario','Caja y movimientos','Ventas','Anular ventas','Órdenes de servicio','Devoluciones y ajustes','Registrar devoluciones','Reportes','Exportar reportes','Ver costos y márgenes','Ver indicadores financieros']; const select = (item:any) => { setWorker(item); setForm({ name:item.name, username:item.username, password:'', permissions:item.permissions || [] }); }; const toggle=(right:Permission)=>setForm(old=>({...old,permissions:old.permissions.includes(right)?old.permissions.filter(x=>x!==right):[...old.permissions,right]}));
   const save=async()=>{if(!worker)return;setSaving(true);try{const response=await fetch('/api/auth',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'update-worker',workerId:worker.id,...form})});const data=await response.json();if(!response.ok)throw new Error(data.error);setWorkers((old:any[])=>old.map(item=>item.id===worker.id?{...item,name:form.name,username:form.username,permissions:form.permissions}:item));notice('Datos y permisos guardados.');setWorker(null)}catch(error:any){notice(error.message)}finally{setSaving(false)}};
   const remove=async()=>{if(!worker||!confirm(`¿Eliminar a ${worker.name}?`))return;const response=await fetch('/api/auth',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'delete-worker',workerId:worker.id})});const data=await response.json();if(!response.ok)return notice(data.error);setWorkers((old:any[])=>old.filter(item=>item.id!==worker.id));notice('Trabajador eliminado.');setWorker(null)};
   return <section className="settings-view"><div className="settings-heading"><div><h2>Usuarios y permisos</h2><p>Administra tu cuenta, los datos de los recibos, los accesos del equipo y los respaldos del negocio.</p></div><span><ShieldCheck/>Propietario</span></div><OwnerAccount account={account} setAccount={setAccount} notice={notice}/><Panel title="Configuración del punto de venta">

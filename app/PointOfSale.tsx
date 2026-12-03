@@ -145,7 +145,7 @@ export function PointOfSale({ cashOpen, canSeeCosts, products, cart, cartPrices 
       originalPrice: p.price,
       discount: Math.max(0, p.price - linePrice(p)),
       isGift: linePrice(p) === 0,
-      cost: p.cost || 0,
+      valuationRef: p.valuationRef,
     }));
     try {
       const paymentName = paymentMode === 'split' ? 'Pago dividido' : payment;

@@ -56,8 +56,7 @@ function subtractYears(date: Date, amount: number) {
   return subtractMonths(date, amount * 12);
 }
 
-function inferredPeriod(from: string, to: string): Period {
-  const today = new Date();
+function inferredPeriod(from: string, to: string, today = new Date()): Period {
   const todayValue = iso(today);
   if (from && from === to) return 'specific';
   if (to === todayValue && from === iso(subtractDays(today, 6)))
@@ -85,19 +84,24 @@ export function DateRangePicker({
   to,
   onFromChange,
   onToChange,
+  referenceDay,
+  numericDates,
 }: {
   from: string;
   to: string;
   onFromChange: (value: string) => void;
   onToChange: (value: string) => void;
+  referenceDay?: string;
+  numericDates?: boolean;
 }) {
-  const today = new Date();
+  const today = referenceDay ? new Date(referenceDay + 'T12:00:00') : new Date();
+  const label = (value: string) => numericDates && value ? value.split('-').reverse().join('/') : readable(value);
   const todayValue = iso(today);
   const [open, setOpen] = useState(false);
   const [selecting, setSelecting] = useState<'from' | 'to'>(() =>
     !from || to ? 'from' : 'to',
   );
-  const [period, setPeriod] = useState<Period>(() => inferredPeriod(from, to));
+  const [period, setPeriod] = useState<Period>(() => inferredPeriod(from, to, today));
   const pickerRef = useRef<HTMLDivElement>(null);
   const [month, setMonth] = useState(
     () => new Date(`${from || todayValue}T12:00:00`),
@@ -219,7 +223,7 @@ export function DateRangePicker({
           onClick={() => openFor('from')}
         >
           <small>Desde</small>
-          <b>{readable(from)}</b>
+          <b>{label(from)}</b>
         </button>
         <i>—</i>
         <button
@@ -227,7 +231,7 @@ export function DateRangePicker({
           onClick={() => openFor('to')}
         >
           <small>Hasta</small>
-          <b>{readable(to)}</b>
+          <b>{label(to)}</b>
         </button>
       </div>
       {open && (
@@ -288,7 +292,7 @@ export function DateRangePicker({
               setMonth(new Date(today.getFullYear(), today.getMonth(), 1))
             }
           >
-            Hoy: {readable(todayValue)}
+            Hoy: {label(todayValue)}
           </button>
           <div className="calendar-week">
             {['D', 'L', 'M', 'M', 'J', 'V', 'S'].map((day, index) => (
