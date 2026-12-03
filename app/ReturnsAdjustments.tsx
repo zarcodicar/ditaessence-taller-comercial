@@ -19,7 +19,7 @@ function ReceiptCopy({ receipt, settings, copy }: any) {
   const compensation = Boolean(receipt.compensates_id);
   const service = receipt.source_type === 'service_order' || receipt.return_type === 'service_refund';
   return <article className="returns-receipt-copy">
-    <header>{copy && <span className="returns-copy-label">{copy}</span>}<b>{settings?.businessName || 'DTC Stage'}</b><small>{settings?.address || ''}{settings?.phone ? ` · Tel. ${settings.phone}` : ''}</small><h3>{compensation ? "COMPROBANTE DE COMPENSACIÓN" : "COMPROBANTE DE DEVOLUCIÓN"}</h3><strong>{service ? `ORDEN DE SERVICIO ${receipt.source_number}` : `VENTA ${receipt.source_number}`}</strong></header>
+    <header>{copy && <span className="returns-copy-label">{copy}</span>}<b>{settings?.businessName || 'DitaPOS Tech'}</b><small>{settings?.address || ''}{settings?.phone ? ` · Tel. ${settings.phone}` : ''}</small><h3>{compensation ? "COMPROBANTE DE COMPENSACIÓN" : "COMPROBANTE DE DEVOLUCIÓN"}</h3><strong>{service ? `ORDEN DE SERVICIO ${receipt.source_number}` : `VENTA ${receipt.source_number}`}</strong></header>
     <div className="returns-receipt-meta">
       <p><span>Comprobante</span><b>#{receipt.id}</b></p>{compensation && <p><span>Devolución original</span><b>#{receipt.compensates_id}</b></p>}
       <p><span>Fecha y hora</span><b>{dateTime(receipt.created_at)}</b></p><p><span>Responsable</span><b>{receipt.actor_name}</b></p><p><span>{compensation ? "Medio compensado" : "Medio de devolución"}</span><b>{refundMethodLabel(receipt)}</b></p>

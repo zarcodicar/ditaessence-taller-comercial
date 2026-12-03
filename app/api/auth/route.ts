@@ -100,7 +100,7 @@ async function validPassword(password: string, saved: string) {
 }
 async function sendRecoveryEmail(to:string, username:string, businessCode:string, code:string) {
   if (!RESEND_API_KEY || !EMAIL_FROM) throw new Error('La recuperación por correo aún no está configurada.');
-  const response = await fetch('https://api.resend.com/emails', { method:'POST', headers:{ Authorization:`Bearer ${RESEND_API_KEY}`, 'Content-Type':'application/json' }, body:JSON.stringify({ from:EMAIL_FROM, to:[to], ...(EMAIL_REPLY_TO ? { reply_to:EMAIL_REPLY_TO } : {}), subject:'Recupera tu acceso a DTC Stage', text:`Tu usuario es: ${username}\nCódigo del negocio: ${businessCode}\nCódigo de recuperación: ${code}\nVence en 15 minutos.` }) });
+  const response = await fetch('https://api.resend.com/emails', { method:'POST', headers:{ Authorization:`Bearer ${RESEND_API_KEY}`, 'Content-Type':'application/json' }, body:JSON.stringify({ from:EMAIL_FROM, to:[to], ...(EMAIL_REPLY_TO ? { reply_to:EMAIL_REPLY_TO } : {}), subject:'Recupera tu acceso a DitaPOS Tech', text:`Tu usuario es: ${username}\nCódigo del negocio: ${businessCode}\nCódigo de recuperación: ${code}\nVence en 15 minutos.` }) });
   if (!response.ok) throw new Error('No fue posible enviar el correo de recuperación.');
 }
 let schemaReady:Promise<void>|null=null;
@@ -138,11 +138,11 @@ async function seedDemoData() {
     for (const table of ['pos_inventory_category_archive','pos_inventory_suppliers','pos_inventory_imports','pos_inventory_units','pos_inventory_adjustments','pos_service_stock_movements','pos_inventory_receipts','pos_technician_settlement_compensations','pos_commission_config_events','pos_returns','pos_service_photos','pos_technician_settlement_items','pos_technician_settlements','pos_service_parts','pos_service_payments','pos_service_order_events','pos_service_orders','pos_service_technician_commissions','pos_service_settings','pos_employees','pos_employee_payroll','pos_cash_movements','pos_cash_shifts','pos_notifications','pos_synced_sales','pos_business_state','pos_sessions']) {
       await db.prepare(`DELETE FROM ${table} WHERE business_id=?`).bind(businessId).run();
     }
-    await db.prepare('INSERT INTO pos_business_state (id,business_id,products,sales,categories,receipt_settings,category_catalog_version,updated_at) VALUES (?,?,?,?,?,?,1,?) ON CONFLICT (id) DO NOTHING').bind(businessId,businessId,'[]','[]','[]',JSON.stringify({ ...DEFAULT_RECEIPT_SETTINGS, businessName: 'DTC Stage · Demostración', phone: '300 555 0148', address: 'Bogotá, Colombia' }),now()).run();
+    await db.prepare('INSERT INTO pos_business_state (id,business_id,products,sales,categories,receipt_settings,category_catalog_version,updated_at) VALUES (?,?,?,?,?,?,1,?) ON CONFLICT (id) DO NOTHING').bind(businessId,businessId,'[]','[]','[]',JSON.stringify({ ...DEFAULT_RECEIPT_SETTINGS, businessName: 'DitaPOS Tech · Demostración', phone: '300 555 0148', address: 'Bogotá, Colombia' }),now()).run();
     const state = await db.prepare('SELECT products,sales FROM pos_business_state WHERE business_id=? FOR UPDATE').bind(businessId).first<any>();
     const savedProducts = JSON.parse(state?.products || '[]');
     if (!savedProducts.length) {
-      await db.prepare('UPDATE pos_business_state SET products=?,sales=?,categories=?,receipt_settings=?,category_catalog_version=1,updated_at=? WHERE business_id=?').bind(JSON.stringify(demoProducts),JSON.stringify(salesFixtures),JSON.stringify(['Audio','Cables','Cargadores','Celulares','Computadores','Fundas','Protección','Repuestos']),JSON.stringify({ ...DEFAULT_RECEIPT_SETTINGS, businessName: 'DTC Stage · Demostración', phone: '300 555 0148', address: 'Bogotá, Colombia' }),now(),businessId).run();
+      await db.prepare('UPDATE pos_business_state SET products=?,sales=?,categories=?,receipt_settings=?,category_catalog_version=1,updated_at=? WHERE business_id=?').bind(JSON.stringify(demoProducts),JSON.stringify(salesFixtures),JSON.stringify(['Audio','Cables','Cargadores','Celulares','Computadores','Fundas','Protección','Repuestos']),JSON.stringify({ ...DEFAULT_RECEIPT_SETTINGS, businessName: 'DitaPOS Tech · Demostración', phone: '300 555 0148', address: 'Bogotá, Colombia' }),now(),businessId).run();
     } else {
       // El catálogo de prueba se mantiene coherente con las fotografías
       // correspondientes a cada producto mostrado al visitante.
@@ -272,7 +272,7 @@ async function initializeTables() {
   // conservan dentro del negocio inicial (id 1); todavía no se habilita la
   // creación de clientes nuevos hasta que todas las operaciones estén aisladas.
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS pos_businesses (id BIGSERIAL PRIMARY KEY, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active', plan TEXT NOT NULL DEFAULT 'monthly', expires_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)").run();
-  await env.DB.prepare("INSERT INTO pos_businesses (id,code,name,status,plan,created_at,updated_at) VALUES (1,'demo-dtc-stage','DTC Stage','active','demo',?,?) ON CONFLICT (id) DO NOTHING").bind(now(),now()).run();
+  await env.DB.prepare("INSERT INTO pos_businesses (id,code,name,status,plan,created_at,updated_at) VALUES (1,'demo-dtc-stage','DitaPOS Tech','active','demo',?,?) ON CONFLICT (id) DO NOTHING").bind(now(),now()).run();
   await ensureLedger(env.DB);
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS pos_commission_config_events (id BIGSERIAL PRIMARY KEY,business_id BIGINT NOT NULL,technician_id BIGINT,field TEXT NOT NULL,previous_value TEXT,new_value TEXT NOT NULL,actor_id BIGINT NOT NULL,actor_name TEXT NOT NULL,created_at TEXT NOT NULL)").run();
   await env.DB.prepare('CREATE TABLE IF NOT EXISTS pos_service_photos (id BIGSERIAL PRIMARY KEY,order_id BIGINT NOT NULL,image TEXT NOT NULL)').run();
@@ -310,6 +310,7 @@ async function initializeTables() {
   for (const table of ['pos_users','pos_employees','pos_sessions','pos_notifications','pos_cash_shifts','pos_cash_movements','pos_business_state','pos_synced_sales','pos_service_orders','pos_service_order_events','pos_service_payments','pos_service_parts','pos_service_settings','pos_service_technician_commissions','pos_employee_payroll','pos_returns','pos_service_photos','pos_technician_settlements','pos_technician_settlement_items']) {
     try { await env.DB.prepare(`ALTER TABLE ${table} ADD COLUMN business_id BIGINT NOT NULL DEFAULT 1`).run(); } catch { /* La columna ya existe. */ }
   }
+  await env.DB.prepare('ALTER TABLE pos_sessions ADD COLUMN IF NOT EXISTS device_label TEXT').run();
   await env.DB.prepare('ALTER TABLE pos_users ADD COLUMN IF NOT EXISTS disabled_at TEXT, ADD COLUMN IF NOT EXISTS employee_id BIGINT').run();
   await env.DB.prepare("CREATE UNIQUE INDEX IF NOT EXISTS idx_pos_users_linked_employee ON pos_users(business_id,employee_id) WHERE employee_id IS NOT NULL").run();
   await env.DB.prepare('CREATE TABLE IF NOT EXISTS pos_admin_activity (id BIGSERIAL PRIMARY KEY, business_id BIGINT NOT NULL, actor_id BIGINT NOT NULL, target_id BIGINT NOT NULL, action TEXT NOT NULL, created_at TEXT NOT NULL)').run();
@@ -337,7 +338,7 @@ async function initializeTables() {
   // Solo cambia el nombre heredado de la demostración comercial. Los negocios
   // reales que tengan un nombre propio no se modifican.
   try {
-    await env.DB.prepare("UPDATE pos_business_state SET receipt_settings=jsonb_set(COALESCE(NULLIF(receipt_settings,'')::jsonb,'{}'::jsonb),'{businessName}','\"DTC Stage\"'::jsonb,true) WHERE id=1 AND lower(COALESCE(receipt_settings,'')) ~ '(cellhouse|sellhost|sell host|ditaessence taller)'").run();
+    await env.DB.prepare("UPDATE pos_business_state SET receipt_settings=jsonb_set(COALESCE(NULLIF(receipt_settings,'')::jsonb,'{}'::jsonb),'{businessName}','\"DitaPOS Tech\"'::jsonb,true) WHERE id=1 AND lower(COALESCE(receipt_settings,'')) ~ '(cellhouse|sellhost|sell host|ditaessence taller)'").run();
   } catch { /* Una configuración antigua no debe impedir iniciar el POS. */ }
   // También actualiza instalaciones locales que se crearon antes del centro de notificaciones.
   for (const statement of ["ALTER TABLE pos_notifications ADD COLUMN severity TEXT NOT NULL DEFAULT 'info'", 'ALTER TABLE pos_notifications ADD COLUMN entity_type TEXT', 'ALTER TABLE pos_notifications ADD COLUMN entity_id TEXT', "ALTER TABLE pos_notifications ADD COLUMN details TEXT NOT NULL DEFAULT '{}' "]) {
@@ -389,9 +390,15 @@ async function current(request: Request) {
   return row ? { ...row, businessId: Number(row.business_id || 1), permissions: JSON.parse(row.permissions || '[]') } : null;
 }
 const sessionReference = (id:string) => createHash('sha256').update(id).digest('hex');
-async function session(userId: number, businessId = 1) {
+function sessionDevice(request:Request) {
+  const agent=request.headers.get('user-agent') || '';
+  const os=/iPhone|iPad/.test(agent)?'iOS':/Android/.test(agent)?'Android':/Windows/.test(agent)?'Windows':/Macintosh/.test(agent)?'macOS':/Linux/.test(agent)?'Linux':'';
+  const browser=/Edg\//.test(agent)?'Edge':/Firefox\//.test(agent)?'Firefox':/Chrome\//.test(agent)?'Chrome':/Safari\//.test(agent)?'Safari':'';
+  return [browser,os].filter(Boolean).join(' · ') || null;
+}
+async function session(request:Request, userId: number, businessId = 1) {
   const id = token(); const expiresAt = new Date(Date.now() + 1000 * 60 * 60 * 12).toISOString();
-  await env.DB.prepare('INSERT INTO pos_sessions (id, user_id, business_id, expires_at, created_at) VALUES (?, ?, ?, ?, ?)').bind(id, userId, businessId, expiresAt, now()).run();
+  await env.DB.prepare('INSERT INTO pos_sessions (id, user_id, business_id, expires_at, created_at, device_label) VALUES (?, ?, ?, ?, ?, ?)').bind(id, userId, businessId, expiresAt, now(), sessionDevice(request)).run();
   return `${SESSION}=${id}; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age=43200`;
 }
 
@@ -745,7 +752,7 @@ export async function GET(request: Request) {
   if (url.searchParams.get('resource') === 'admin-access') {
     if (user?.role !== 'owner') return json({error:'Se requiere una sesión de propietario.'},403);
     const [sessions,activity] = await Promise.all([
-      env.DB.prepare("SELECT s.id,s.created_at,s.expires_at,u.name,u.username FROM pos_sessions s JOIN pos_users u ON u.business_id=s.business_id AND u.id=s.user_id WHERE s.business_id=? AND s.expires_at>? ORDER BY s.created_at DESC").bind(user.businessId,now()).all<{id:string;created_at:string;expires_at:string;name:string;username:string}>(),
+      env.DB.prepare("SELECT s.id,s.created_at,s.expires_at,s.device_label,u.name,u.username FROM pos_sessions s JOIN pos_users u ON u.business_id=s.business_id AND u.id=s.user_id WHERE s.business_id=? AND s.expires_at>? ORDER BY s.created_at DESC").bind(user.businessId,now()).all<{id:string;created_at:string;expires_at:string;device_label:string|null;name:string;username:string}>(),
       env.DB.prepare('SELECT id,actor_id,target_id,action,created_at FROM pos_admin_activity WHERE business_id=? ORDER BY id DESC LIMIT 100').bind(user.businessId).all(),
     ]);
     return json({sessions:sessions.results.map(({id,...row})=>({...row,reference:sessionReference(id),current:id===cookie(request)})),activity:activity.results});
@@ -897,7 +904,7 @@ export async function POST(request: Request) {
     }
     await seedDemoData();
     const safeUser = { id: user.id, name: user.name, username: user.username, role: user.role, permissions: JSON.parse(user.permissions || '[]') };
-    return json({ user: safeUser, cashShift: await activeCashShift(safeUser) }, 200, { 'Set-Cookie': await session(Number(user.id)) });
+    return json({ user: safeUser, cashShift: await activeCashShift(safeUser) }, 200, { 'Set-Cookie': await session(request,Number(user.id)) });
   }
   if (['create-technician-settlement','pay-technician-settlements','compensate-technician-settlement'].includes(data.action)) {
     const actor=await current(request);
@@ -909,9 +916,9 @@ export async function POST(request: Request) {
     const count = await env.DB.prepare('SELECT COUNT(*) as count FROM pos_users').first<{ count: number }>();
     if (Number(count?.count || 0) > 0) return json({ error: 'El propietario ya fue creado.' }, 409);
     if (SETUP_TOKEN && String(data.setupToken || '').trim() !== SETUP_TOKEN) return json({ error: 'El código de activación no es válido.' }, 403);
-    if (!data.name?.trim() || !data.username?.trim() || !data.password || data.password.length < 6) return json({ error: 'Completa los datos y usa una contraseña de al menos 6 caracteres.' }, 400);
+    if (!data.name?.trim() || !data.username?.trim() || typeof data.password !== 'string' || data.password.length < 12 || data.password.length > 128) return json({ error: 'Completa los datos y usa una contraseña de 12 a 128 caracteres.' }, 400);
     const result = await env.DB.prepare('INSERT INTO pos_users (name, username, password_hash, role, permissions, created_at) VALUES (?, ?, ?, ?, ?, ?)').bind(data.name.trim(), data.username.trim().toLowerCase(), await hashPassword(data.password), 'owner', '[]', now()).run();
-    return json({ user: { id: result.meta.last_row_id, name: data.name.trim(), username: data.username.trim(), role: 'owner', permissions: [] } }, 201, { 'Set-Cookie': await session(Number(result.meta.last_row_id)) });
+    return json({ user: { id: result.meta.last_row_id, name: data.name.trim(), username: data.username.trim(), role: 'owner', permissions: [] } }, 201, { 'Set-Cookie': await session(request,Number(result.meta.last_row_id)) });
   }
   if (data.action === 'login') {
     const businessCode = String(data.businessCode || '').trim().toUpperCase();
@@ -919,7 +926,7 @@ export async function POST(request: Request) {
     if (!user || !(await validPassword(String(data.password || ''), user.password_hash))) return json({ error: 'Usuario o contraseña incorrectos.' }, 401);
     if (user.business_status !== 'active') return json({ error: 'Tu acceso está suspendido. Actualiza tu método de pago o comunícate con DitaEssence para reactivarlo.' }, 403);
     const safeUser = { id: user.id, name: user.name, username: user.username, role: user.role, permissions: JSON.parse(user.permissions || '[]'), businessId: Number(user.business_id || 1) };
-    return json({ user: safeUser, cashShift: await activeCashShift(safeUser) }, 200, { 'Set-Cookie': await session(user.id, safeUser.businessId) });
+    return json({ user: safeUser, cashShift: await activeCashShift(safeUser) }, 200, { 'Set-Cookie': await session(request,user.id, safeUser.businessId) });
   }
   if (data.action === 'open-cash') {
     const actor = await current(request);
@@ -1068,7 +1075,7 @@ export async function POST(request: Request) {
     }
   }
   if (data.action === 'void-cash-sale' || data.action === 'record-cash-sale') {
-    return json({ error: 'Actualiza DTC Stage para utilizar el registro o la anulación de ventas.' }, 410);
+    return json({ error: 'Actualiza DitaPOS Tech para utilizar el registro o la anulación de ventas.' }, 410);
   }
   if (data.action === 'void-sale') {
     const actor = await current(request);
@@ -1888,6 +1895,15 @@ export async function POST(request: Request) {
       }
       const duplicateCode = newlyIntroducedDuplicate(savedProducts, products);
       if (duplicateCode) return { error: `El código “${duplicateCode}” ya está asignado a otro producto. Usa un código diferente.`, status: 409 };
+      if (actor.role==='owner' && data.receiptSettings?.logo) {
+        const logo = receiptSettings(data.receiptSettings).logo;
+        const match = /^data:image\/(png|jpeg|webp);base64,(.+)$/.exec(logo);
+        const bytes = match ? Buffer.from(match[2],'base64') : Buffer.alloc(0);
+        const valid = bytes.length <= 250000 && (match?.[1]==='png' ? bytes.subarray(0,8).toString('hex')==='89504e470d0a1a0a' :
+          match?.[1]==='jpeg' ? bytes.subarray(0,3).toString('hex')==='ffd8ff' :
+          match?.[1]==='webp' && bytes.toString('ascii',0,4)==='RIFF' && bytes.toString('ascii',8,12)==='WEBP');
+        if(!valid) return {error:'El logotipo debe ser un PNG, JPG o WebP válido de hasta 250 KB.',status:400};
+      }
       let savedReceiptSettings = receiptSettings(data.receiptSettings);
       if (actor.role === 'worker') {
         savedReceiptSettings = receiptSettings(JSON.parse(savedState?.receipt_settings || '{}'));
@@ -1994,7 +2010,7 @@ export async function POST(request: Request) {
     const permissions:string[] = Array.isArray(data.permissions) ? [...new Set<string>(data.permissions.filter((item:unknown)=>typeof item==='string'))] : defaultPermissions;
     if (permissions.includes(accessVersion) && permissions.some(right=>missingPermissionParent(right,permissions))) return json({error:'Activa el permiso del módulo antes de conceder una operación.'},400);
 
-    if (!data.name?.trim() || !data.username?.trim() || !data.password || data.password.length < 6) return json({ error: 'Completa los datos y usa una contraseña de al menos 6 caracteres.' }, 400);
+    if (!data.name?.trim() || !data.username?.trim() || typeof data.password !== 'string' || data.password.length < 12 || data.password.length > 128) return json({ error: 'Completa los datos y usa una contraseña de 12 a 128 caracteres.' }, 400);
     try { const result = await env.DB.prepare('INSERT INTO pos_users (business_id,name, username, password_hash, role, permissions, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(owner.businessId,data.name.trim(), data.username.trim().toLowerCase(), await hashPassword(data.password), 'worker', JSON.stringify(permissions), now()).run(); return json({ worker: { id: result.meta.last_row_id, name: data.name.trim(), username: data.username.trim(), role: 'worker', permissions: permissions } }, 201); } catch { return json({ error: 'Ese nombre de usuario ya existe.' }, 409); }
   }
   if (data.action === 'update-worker') {
@@ -2004,7 +2020,7 @@ export async function POST(request: Request) {
 
     const existing = await env.DB.prepare("SELECT id FROM pos_users WHERE business_id=? AND id=? AND role='worker'").bind(owner.businessId,Number(data.workerId)).first(); if (!existing) return json({ error: 'No encontramos ese trabajador.' }, 404);
     if (!data.name?.trim() || !data.username?.trim()) return json({ error: 'Nombre y usuario son obligatorios.' }, 400);
-    const passwordPart = data.password ? ', password_hash=?' : ''; const bindings: any[] = [data.name.trim(), data.username.trim().toLowerCase(), JSON.stringify(permissions)]; if (data.password) { if (data.password.length < 6) return json({ error: 'La contraseña debe tener al menos 6 caracteres.' }, 400); bindings.push(await hashPassword(data.password)); } bindings.push(Number(data.workerId));
+    const passwordPart = data.password ? ', password_hash=?' : ''; const bindings: any[] = [data.name.trim(), data.username.trim().toLowerCase(), JSON.stringify(permissions)]; if (data.password) { if (typeof data.password!=='string' || data.password.length<12 || data.password.length>128) return json({ error: 'La contraseña debe tener entre 12 y 128 caracteres.' }, 400); bindings.push(await hashPassword(data.password)); } bindings.push(Number(data.workerId));
     bindings.push(owner.businessId); try { await env.DB.batch([env.DB.prepare(`UPDATE pos_users SET name=?, username=?, permissions=?${passwordPart} WHERE id=? AND business_id=? AND role='worker'`).bind(...bindings),env.DB.prepare('DELETE FROM pos_sessions WHERE business_id=? AND user_id=?').bind(owner.businessId,Number(data.workerId)),env.DB.prepare('INSERT INTO pos_admin_activity (business_id,actor_id,target_id,action,created_at) VALUES (?,?,?,?,?)').bind(owner.businessId,owner.id,Number(data.workerId),'update-worker-access',now())]); } catch { return json({ error: 'Ese usuario ya existe.' }, 409); }
     return json({ ok: true });
   }
@@ -2032,17 +2048,26 @@ export async function POST(request: Request) {
     ]);
     return json({ok:true});
   }
-  if (data.action === 'update-owner') {
+  if (data.action === 'update-owner' || data.action === 'change-owner-password') {
     const owner = await current(request); if (!owner || owner.role !== 'owner') return json({ error: 'Sesión de propietario requerida.' }, 403);
-    if (!data.name?.trim() || !data.username?.trim() || !data.currentPassword) return json({ error: 'Nombre, usuario y contraseña actual son obligatorios.' }, 400);
+    const passwordChange=data.action==='change-owner-password';
+    if ((!passwordChange && (!data.name?.trim() || !data.username?.trim())) || !data.currentPassword) return json({ error: 'Nombre, usuario y contraseña actual son obligatorios.' }, 400);
     const saved = await env.DB.prepare("SELECT password_hash FROM pos_users WHERE id=? AND role='owner'").bind(owner.id).first<{ password_hash: string }>();
     if (!saved || !(await validPassword(String(data.currentPassword), saved.password_hash))) return json({ error: 'La contraseña actual no es correcta.' }, 401);
     if (data.newPassword && (typeof data.newPassword !== 'string' || data.newPassword.length < 12 || data.newPassword.length > 128 || data.newPassword !== data.confirmPassword)) return json({ error: 'Usa entre 12 y 128 caracteres y confirma la nueva contraseña.' }, 400);
+    if (passwordChange && !data.newPassword) return json({error:'Ingresa la nueva contraseña.'},400);
     try {
-      if (data.newPassword) await env.DB.prepare("UPDATE pos_users SET name=?, username=?, password_hash=? WHERE id=? AND role='owner'").bind(data.name.trim(), data.username.trim().toLowerCase(), await hashPassword(String(data.newPassword)), owner.id).run();
-      else await env.DB.prepare("UPDATE pos_users SET name=?, username=? WHERE id=? AND role='owner'").bind(data.name.trim(), data.username.trim().toLowerCase(), owner.id).run();
-    } catch { return json({ error: 'Ese nombre de usuario ya está en uso.' }, 409); }
-    return json({ user: { name: data.name.trim(), username: data.username.trim().toLowerCase() } });
+      if (passwordChange) {
+        await env.DB.batch([
+          env.DB.prepare("UPDATE pos_users SET password_hash=? WHERE id=? AND business_id=? AND role='owner'").bind(await hashPassword(data.newPassword),owner.id,owner.businessId),
+          env.DB.prepare('DELETE FROM pos_sessions WHERE business_id=? AND user_id=? AND id<>?').bind(owner.businessId,owner.id,cookie(request)),
+          env.DB.prepare('INSERT INTO pos_admin_activity (business_id,actor_id,target_id,action,created_at) VALUES (?,?,?,?,?)').bind(owner.businessId,owner.id,owner.id,'change-owner-password',now()),
+        ]);
+        return json({ok:true});
+      }
+      await env.DB.prepare("UPDATE pos_users SET name=?, username=? WHERE id=? AND business_id=? AND role='owner'").bind(data.name.trim(),data.username.trim().toLowerCase(),owner.id,owner.businessId).run();
+      return json({user:{name:data.name.trim(),username:data.username.trim().toLowerCase()}});
+    } catch { return json({error:'No se pudo actualizar la cuenta.'},409); }
   }
   if (['delete-worker','reactivate-worker','link-worker','revoke-worker-sessions'].includes(data.action)) {
     const actor = await current(request);

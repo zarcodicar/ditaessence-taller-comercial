@@ -430,7 +430,7 @@ export async function readBusinessReport(db: typeof env.DB, businessId: number, 
   return { businessId, logo:access.export ? receiptSettings(JSON.parse(state?.receipt_settings || "{}")).logo : "", projection: hideCosts || !access.technicians ? null : {
       value: projectable.length ? sum(projectable,amount) : null,
       eligible:projectable.length,total:openOrders.length,
-    }, business: (state?.receipt_settings ? JSON.parse(state.receipt_settings).businessName : '') || state?.name || 'DTC Stage', generatedAt: new Date().toISOString(), periods, access,
+    }, business: (state?.receipt_settings ? JSON.parse(state.receipt_settings).businessName : '') || state?.name || 'DitaPOS Tech', generatedAt: new Date().toISOString(), periods, access,
     current: sanitize(current), previous: sanitize(previous), series: series.map(({period,...data}) => {
       const {merchandise,workshop} = sanitize(data);
       const workshopActivity = [workshop.received,workshop.completed,workshop.delivered,workshop.collected,workshop.credited,workshop.parts,workshop.refundablePaid].some(Boolean);

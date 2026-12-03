@@ -3,11 +3,11 @@ import './globals.css';
 import './brand.css';
 
 export const metadata: Metadata = {
-  title: 'DTC Stage',
+  title: 'DitaPOS Tech',
   description: 'Punto de venta, inventario, caja y órdenes de servicio para negocios de tecnología.',
   manifest: '/manifest.webmanifest',
-  applicationName: 'DTC Stage',
-  appleWebApp: { capable: true, statusBarStyle: 'black-translucent', title: 'DTC Stage' },
+  applicationName: 'DitaPOS Tech',
+  appleWebApp: { capable: true, statusBarStyle: 'black-translucent', title: 'DitaPOS Tech' },
   icons: { icon: '/ditapos-logo-oficial.png', apple: '/ditapos-logo-oficial.png' },
 };
 

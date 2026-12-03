@@ -222,7 +222,7 @@ function CashCloseReceipt({ receipt, paper = '80mm', onClose }: { receipt: Closu
     onCancel={event => { event.preventDefault(); onClose(); }}
     onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
     <section className={"cash-close-receipt print-receipt pos-paper-" + paper}>
-      <header><div><b>DTC Stage</b><h2 id="cash-receipt-title">Comprobante de cierre de caja</h2><p>Turno #{receipt.id}</p></div><button className="cash-receipt-close" aria-label="Cerrar comprobante" onClick={onClose}><X /></button></header>
+      <header><div><b>DitaPOS Tech</b><h2 id="cash-receipt-title">Comprobante de cierre de caja</h2><p>Turno #{receipt.id}</p></div><button className="cash-receipt-close" aria-label="Cerrar comprobante" onClick={onClose}><X /></button></header>
       <div className={"cash-closing-result cash-receipt-result " + result.style}><b>{result.label}</b><strong>{money.format(Math.abs(difference))}</strong></div>
       <div className="cash-receipt-meta"><div><span>Apertura</span><b>{openedAt}</b><small>{receipt.opened_by_name}</small></div><div><span>Cierre</span><b>{closedAt}</b><small>{receipt.closed_by_name}</small></div></div>
       <div className="cash-receipt-groups">

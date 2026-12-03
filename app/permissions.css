@@ -23,7 +23,13 @@
 .settings-disclosure summary {cursor:pointer;color:#dae7f5;font-weight:650;padding:.25rem 0}
 .settings-disclosure[open] summary {color:#d8efad;margin-bottom:.55rem}
 .settings-team-accounts {display:grid;gap:.7rem;margin-top:.7rem}
-.settings-view .settings-paper {color:#17212d;background:#fff;border:1px solid #e0e4e8;border-radius:0;padding:1rem;box-shadow:0 8px 22px #0004;margin:1.25rem auto;max-width:100%;width:72mm;overflow-wrap:anywhere}
+.settings-view .settings-paper {box-sizing:border-box;color:#17212d;background:#fff;border:1px solid #e0e4e8;border-radius:0;padding:1rem;box-shadow:0 8px 22px #0004;margin:1.25rem auto;max-width:100%;width:72mm;overflow-wrap:anywhere}
 .settings-view .settings-paper[data-paper="58mm"] {width:50mm}
 .settings-view .settings-paper[data-paper="A4"] {width:180mm}
 .settings-view .settings-paper :is(b,span,small) {color:inherit}
+.settings-receipt-layout {display:grid;gap:1.15rem;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:start}
+.settings-receipt-layout > div {min-width:0}
+.settings-receipt-layout .settings-paper {margin-top:0}
+.settings-view input[type="number"] {width:8rem;max-width:100%;padding:.5rem .65rem;border:1px solid #53647a;border-radius:.45rem;background:#111827;color:#eef4ff}
+.settings-view .settings-save {width:auto;max-width:100%;align-self:start}
+@media(max-width:760px){.settings-receipt-layout {grid-template-columns:minmax(0,1fr)}}
