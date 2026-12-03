@@ -111,31 +111,39 @@ function Comparison({ title, current, previous }: { title:string; current:Metric
 }
 
 function Evolution({ series, workshop, costs }: {series:Report['series'];workshop?:boolean;costs:boolean}) {
-  const [selected,setSelected]=useState(0);
-  const entry=series[selected] || series[0];
+  const [selection,setSelection]=useState<string>();
+  const latest = series.reduce((last,item,index)=>(workshop ? item.workshopActivity : item.businessActivity) ? index : last,-1);
+  const selected = selection === undefined ? latest : series.findIndex(item=>item.period.from===selection);
+  const entry=series[selected] || series[latest];
   const values=(item:Report['series'][number])=>workshop ? [item.collectedRepairs,item.repairs,item.repairProfit] :
     [combine(item.sales,item.repairs),item.cost,combine(item.salesProfit,item.repairProfit)];
   const labels=workshop ? ['Cobrado','Reconocido','Utilidad registrada'] : ['Ingresos reconocidos','Costos registrados','Utilidad registrada'];
   const count=costs ? 3 : workshop ? 2 : 1;
-  const max=Math.max(1,...series.flatMap(item=>values(item).slice(0,count).map(value=>Math.abs(value ?? 0))));
+  const peak=Math.max(1,...series.flatMap(item=>values(item).slice(0,count).map(value=>Math.abs(value ?? 0))));
+  const step=10 ** Math.floor(Math.log10(peak));
+  const max=Math.ceil(peak/step)*step;
   const negative = series.some(item=>values(item).slice(0,count).some(value=>(value ?? 0)<0));
   const positive = series.some(item=>values(item).slice(0,count).some(value=>(value ?? 0)>0));
   const zero = negative ? positive ? 50 : 100 : 0;
-  if (!entry) return null;
+  const ticks = [...(positive ? [max] : []),0,...(negative ? [-max] : [])];
   return <section className="business-report-panel business-report-timeline">
     <h3>{workshop ? 'Evolución del taller' : 'Evolución del negocio'}</h3>
+    {!entry ? <p className="business-report-state">Sin movimientos en este período.</p> : <>
     <p className="report-series-key">{labels.slice(0,count).map((label,index)=><span key={label}><i className="report-key" style={{background:["#a9e622","#82aaca","#debd78"][index]}}/>{label}</span>)}</p>
-    <div className="report-axis">{positive && <span>{format(max)}</span>}<span>{format(0)}</span>{negative && <span>{format(-max)}</span>}</div>
+    <div className="report-plot">
+    <div className="report-axis">{ticks.map(tick=><span key={tick} style={{bottom:zero+tick/max*(positive&&negative?50:100)+"%"}}>{format(tick)}</span>)}</div>
     <div className="business-report-timeline-bars">
-      {series.map((item,index)=><button type="button" key={item.period.from} aria-pressed={selected===index} onClick={()=>setSelected(index)}
+      {series.map((item,index)=><button type="button" key={item.period.from} aria-pressed={selected===index} onClick={()=>setSelection(item.period.from)}
         title={values(item).slice(0,count).map((value,i)=>labels[i]+" "+format(value)).join(" · ")} aria-label={dateLabel(item.period.from)+' al '+dateLabel(item.period.to)}>
         <span className="business-report-timeline-columns" style={{"--zero":zero+"%"} as React.CSSProperties}>{values(item).slice(0,count).map((value,position)=>
           <span key={labels[position]} data-negative={value !== null && value < 0} style={{height:Math.abs(value ?? 0)/max*(negative&&positive?50:100)+'%',bottom:(value ?? 0)<0?undefined:zero+"%",top:(value ?? 0)<0?100-zero+"%":undefined,left:position*30+"%"}}/>)}</span>
         <small>{dateLabel(item.period.from).slice(0,5)}</small>
       </button>)}
     </div>
+    </div>
     <p>{dateLabel(entry.period.from)} al {dateLabel(entry.period.to)}</p>
     <dl>{values(entry).slice(0,count).map((value,index)=><div key={labels[index]}><dt>{labels[index]}</dt><dd>{format(value)}</dd></div>)}</dl>
+    </>}
   </section>;
 }
 

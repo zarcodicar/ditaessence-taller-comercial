@@ -433,7 +433,8 @@ export async function readBusinessReport(db: typeof env.DB, businessId: number, 
     }, business: (state?.receipt_settings ? JSON.parse(state.receipt_settings).businessName : '') || state?.name || 'DTC Stage', generatedAt: new Date().toISOString(), periods, access,
     current: sanitize(current), previous: sanitize(previous), series: series.map(({period,...data}) => {
       const {merchandise,workshop} = sanitize(data);
-      return { period, sales:merchandise.net, repairs:workshop.credited, collectedRepairs:workshop.collected,
+      const workshopActivity = [workshop.received,workshop.completed,workshop.delivered,workshop.collected,workshop.credited,workshop.parts,workshop.refundablePaid].some(Boolean);
+      return { period, workshopActivity, businessActivity: workshopActivity || [merchandise.sales,merchandise.refunded,merchandise.voided,merchandise.compensated].some(Boolean), sales:merchandise.net, repairs:workshop.credited, collectedRepairs:workshop.collected,
         salesProfit:merchandise.profit, repairProfit:workshop.profit,
         cost: [merchandise.cost,workshop.parts,workshop.commissionExpense].some(value=>value===null) ? null : sum([merchandise.cost,workshop.parts,workshop.commissionExpense],amount) };
     }), inventory: {
