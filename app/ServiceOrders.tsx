@@ -1307,6 +1307,32 @@ function ServiceForm({ form, setForm, orders, close, save, busy, formError, clea
   );
 }
 
+function IntakeTimeNumber({ label, value, min, max, onChange }: {
+  label: string; value: number; min: number; max: number; onChange: (value: number) => void;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const adjust = (delta: number) => {
+    setDraft(null);
+    onChange(Math.max(min, Math.min(max, value + delta)));
+  };
+  return <div className="intake-time-number">
+    <label>{label}<input type="number" inputMode="numeric" required min={min} max={max} step={1}
+      value={draft ?? String(value).padStart(2, '0')}
+      onChange={event => {
+        const raw = event.target.value;
+        const next = Number(raw);
+        setDraft(raw);
+        if (/^\d{1,2}$/.test(raw) && next >= min && next <= max) onChange(next);
+      }}
+      onBlur={() => setDraft(null)}
+    /></label>
+    <div className="intake-time-arrows">
+      <button type="button" aria-label={'Aumentar ' + label.toLowerCase()} disabled={value >= max} onClick={() => adjust(1)}>▴</button>
+      <button type="button" aria-label={'Reducir ' + label.toLowerCase()} disabled={value <= min} onClick={() => adjust(-1)}>▾</button>
+    </div>
+  </div>;
+}
+
 function ModernDateTimeField({ value, onChange }: { value: string; onChange: (value: string) => void }) {
   const [day = '', time = '09:00'] = value.split('T');
   const today = serviceDayOffset(0);
@@ -1330,9 +1356,15 @@ function ModernDateTimeField({ value, onChange }: { value: string; onChange: (va
     {day && <small className="intake-date-label">{new Intl.DateTimeFormat('es-CO', {dateStyle:'full', timeZone: SERVICE_TIME_ZONE}).format(serviceInstant(day + 'T12:00'))} · Hora de Colombia</small>}
     {calendarOpen && <Calendar className="intake-calendar" locale={es} mode="single" today={calendarDay(today)} defaultMonth={calendarDay(day || today)} selected={day ? calendarDay(day) : undefined} onSelect={date => choose(date ? calendarKey(date) : '')} />}
     {day && <div className="intake-clock">
-      <label>Hora<select value={hour12} onChange={event => setTime(Number(event.target.value), minute, pm)}>{Array.from({length:12}, (_,i) => <option key={i+1}>{i+1}</option>)}</select></label>
-      <label>Minutos<select value={minute} onChange={event => setTime(hour12, event.target.value, pm)}>{Array.from({length:60}, (_,i) => String(i).padStart(2,'0')).map(i => <option key={i}>{i}</option>)}</select></label>
-      <label>Período<select value={pm ? 'pm' : 'am'} onChange={event => setTime(hour12, minute, event.target.value === 'pm')}><option value="am">a. m.</option><option value="pm">p. m.</option></select></label>
+      <IntakeTimeNumber label="Hora" value={hour12} min={1} max={12} onChange={next => setTime(next, minute, pm)} />
+      <IntakeTimeNumber label="Minutos" value={Number(minute)} min={0} max={59} onChange={next => setTime(hour12, String(next).padStart(2, '0'), pm)} />
+      <fieldset className="intake-period">
+        <legend>Período</legend>
+        <div>
+          <button type="button" aria-pressed={!pm} onClick={() => setTime(hour12, minute, false)}>a. m.</button>
+          <button type="button" aria-pressed={pm} onClick={() => setTime(hour12, minute, true)}>p. m.</button>
+        </div>
+      </fieldset>
     </div>}
   </fieldset>;
 }
