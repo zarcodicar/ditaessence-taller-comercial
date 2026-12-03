@@ -16,6 +16,7 @@ import {
   Smartphone,
   X,
 } from 'lucide-react';
+import { SERVICE_TIME_ZONE, serviceDay, serviceDayOffset, serviceInstant, serviceDateTimeInput } from './service-time';
 import { Button } from '@/components/ui/button';
 import { Switch } from "@/components/ui/switch";
 import { ReceptionPhotos, SavedServicePhotos } from './ServicePhotos';
@@ -44,12 +45,8 @@ export const SERVICE_STATUSES = [
 ];
 const CLOSED_STATUSES = ['Entregado', 'Cancelado', 'Sin reparación'];
 const HISTORY_STATUSES = [...CLOSED_STATUSES, 'Reparado / listo para entregar'];
-const todayISO = () => new Date().toISOString().slice(0, 10);
-const offsetISO = (days: number) => {
-  const date = new Date();
-  date.setDate(date.getDate() + days);
-  return date.toISOString().slice(0, 10);
-};
+const todayISO = () => serviceDayOffset(0);
+const offsetISO = serviceDayOffset;
 const emptyForm = {
   customerName: '',
   customerPhone: '',
@@ -151,7 +148,6 @@ export function ServiceOrders({
         search,
         status,
       });
-      if (date) { q.set('from', date); q.set('to', date); }
       const response = await fetch(`/api/auth?${q}`, { cache: 'no-store' });
       const data: any = await response.json();
       if (!response.ok) throw new Error(data.error);
@@ -176,7 +172,7 @@ export function ServiceOrders({
   useEffect(() => {
     const timer = window.setTimeout(() => void load(), 180);
     return () => window.clearTimeout(timer);
-  }, [search, status, date]);
+  }, [search, status]);
   useEffect(() => {
     fetch('/api/auth?resource=service-technicians', { cache: 'no-store' })
       .then((r) => r.json())
@@ -384,7 +380,7 @@ export function ServiceOrders({
           !CLOSED_STATUSES.includes(order.status) &&
           order.status !== 'Reparado / listo para entregar',
       ).length,
-      overdue: orders.filter(order => order.estimated_delivery_at && !CLOSED_STATUSES.includes(order.status) && new Date(order.estimated_delivery_at).getTime() < Date.now()).length,
+      overdue: orders.filter(order => order.estimated_delivery_at && !CLOSED_STATUSES.includes(order.status) && serviceInstant(order.estimated_delivery_at).getTime() < Date.now()).length,
       ready: orders.filter(
         (order) => order.status === 'Reparado / listo para entregar',
       ).length,
@@ -419,14 +415,10 @@ export function ServiceOrders({
           (order) =>
             order.estimated_delivery_at &&
             (agendaWeek
-              ? String(order.estimated_delivery_at).slice(0, 10) >= todayISO() && String(order.estimated_delivery_at).slice(0, 10) <= offsetISO(6)
-              : String(order.estimated_delivery_at).slice(0, 10) === agendaDate),
+              ? serviceDay(order.estimated_delivery_at) >= todayISO() && serviceDay(order.estimated_delivery_at) <= offsetISO(6)
+              : serviceDay(order.estimated_delivery_at) === agendaDate),
         )
-        .sort((a, b) =>
-          String(a.estimated_delivery_at).localeCompare(
-            String(b.estimated_delivery_at),
-          ),
-        ),
+        .sort((a, b) => serviceInstant(a.estimated_delivery_at).getTime() - serviceInstant(b.estimated_delivery_at).getTime()),
     [orders, agendaDate, agendaWeek],
   );
   const visibleOrders =
@@ -459,7 +451,7 @@ export function ServiceOrders({
               .includes(normalizedSearch),
           );
         const matchesStatus = !status || order.status === status;
-        const orderDate = String(
+        const orderDate = serviceDay(
           listMode === 'agenda'
             ? order.estimated_delivery_at
             : listMode === 'ready'
@@ -470,7 +462,7 @@ export function ServiceOrders({
                 order.updated_at ||
                 order.created_at
               : order.created_at,
-        ).slice(0, 10);
+        );
         return matchesSearch && matchesStatus && (!technicianFilter || String(order.technician_user_id) === technicianFilter) && (listMode === 'agenda' || !date || orderDate === date);
       }),
     [visibleOrders, normalizedSearch, status, date, listMode, technicianFilter],
@@ -545,9 +537,9 @@ export function ServiceOrders({
           <span className="service-workflow-icon"><ClipboardCheck /></span>
           <span><b>Gestionar orden</b><small>Actualiza estado o finaliza la reparación</small></span>
         </button>
-        <button className={`service-workflow-card service-workflow-card-agenda ${listMode === 'agenda' ? 'is-active' : ''}`} onClick={() => { setListMode('agenda'); setStatus(''); setDate(''); document.getElementById('service-workshop')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }}>
+        <button className={`service-workflow-card service-workflow-card-agenda ${listMode === 'agenda' ? 'is-active' : ''}`} onClick={() => { setListMode(listMode === 'agenda' ? 'all' : 'agenda'); setStatus(''); setDate(''); }}>
           <span className="service-workflow-icon"><CalendarDays /></span>
-          <span><b>Agenda técnica</b><small>Programación por fecha y hora</small></span>
+          <span><b>{listMode === 'agenda' ? 'Volver a órdenes' : 'Agenda técnica'}</b><small>Programación por fecha y hora</small></span>
         </button>
       </section>
       {listMode === 'agenda' ? (
@@ -570,35 +562,34 @@ export function ServiceOrders({
           <h3>{workspaceCopy.title}</h3>
           <p>{workspaceCopy.description}</p>
         </div>
-        <div className="service-workspace-actions">
+        <div className="service-workspace-actions" role="group" aria-label="Vistas de órdenes">
           <b>{filteredOrders.length} {workspaceCopy.countLabel}</b>
-          <Button variant="outline" className={listMode === 'all' ? 'is-active' : ''} onClick={() => { setListMode('all'); setStatus(''); }}>
+          <Button variant="outline" aria-pressed={listMode === 'all'} onClick={() => { setListMode('all'); setStatus(''); }}>
             Todas
           </Button>
-          <Button variant="outline" className={listMode === 'workshop' ? 'is-active' : ''} onClick={() => { setListMode('workshop'); setStatus(''); }}>
+          <Button variant="outline" aria-pressed={listMode === 'workshop'} onClick={() => { setListMode('workshop'); setStatus(''); }}>
             En taller
           </Button>
-          <Button variant="outline" className={listMode === 'ready' ? 'is-active' : ''} onClick={() => { setListMode('ready'); setStatus('Reparado / listo para entregar'); }}>
+          <Button variant="outline" aria-pressed={listMode === 'ready'} onClick={() => { setListMode('ready'); setStatus('Reparado / listo para entregar'); }}>
             Listas para entregar
           </Button>
-          <Button variant="outline" className={listMode === 'history' ? 'is-active' : ''} onClick={() => { setListMode('history'); setStatus(''); }}>
+          <Button variant="outline" aria-pressed={listMode === 'history'} onClick={() => { setListMode('history'); setStatus(''); }}>
             Historial
-          </Button>
-          <Button variant="outline" onClick={() => { setListMode('agenda'); setStatus(''); setDate(''); }}>
-            Abrir agenda
           </Button>
         </div>
       </section>
-      <div className="service-toolbar">
-        <label>
+      <div className="service-toolbar service-order-filters">
+        <label className="service-order-search">
           <Search />
           <input
             value={search}
             onChange={(event) => setSearch(event.target.value)}
+            aria-label="Buscar órdenes"
             placeholder="Buscar orden, cliente, teléfono, documento, IMEI o equipo"
           />
         </label>
         <select
+          aria-label="Filtrar por estado"
           value={status}
           onChange={(event) => {
             const nextStatus = event.target.value;
@@ -628,6 +619,7 @@ export function ServiceOrders({
         <select aria-label="Filtrar por técnico" value={technicianFilter} onChange={event => setTechnicianFilter(event.target.value)}><option value="">Todos los técnicos</option>{technicians.map(person => <option key={person.id} value={person.id}>{person.name}</option>)}</select>
         <Button
           variant="outline"
+          size="sm"
           onClick={() => {
             setTechnicianFilter('');
             setDate('');
@@ -635,7 +627,7 @@ export function ServiceOrders({
             setSearch('');
           }}
         >
-          Limpiar
+          Limpiar filtros
         </Button>
       </div>
       {loading ? (
@@ -739,7 +731,8 @@ function AgendaBoard({ date, setDate, week, openWeek, technicianSelect, search, 
         weekday: 'long',
         day: 'numeric',
         month: 'long',
-      }).format(new Date(`${date}T12:00:00`))
+        timeZone: SERVICE_TIME_ZONE,
+      }).format(new Date(date + 'T12:00:00-05:00'))
     : 'Selecciona una fecha';
   return (
     <section id="service-workshop" className="service-agenda">
@@ -773,25 +766,26 @@ function AgendaBoard({ date, setDate, week, openWeek, technicianSelect, search, 
             placeholder="Buscar cliente, orden o equipo"
           />
         </label>
+        {technicianSelect}
       </div>
-      <div className="service-toolbar">{technicianSelect}</div>
       <div className="service-agenda-day">
         <div>
           <span>{week ? 'AGENDA SEMANAL' : 'AGENDA DEL DÍA'}</span>
           <h4>{label}</h4>
         </div>
-        <small>La hora se toma de la fecha prometida en la orden.</small>
+        <small>Hora de Colombia</small>
       </div>
       {loading ? <p className="service-empty">Cargando agenda…</p> : orders.length ? (
         <div className="service-agenda-list">
           {orders.map((order: any) => {
-            const promised = new Date(order.estimated_delivery_at);
+            const promised = serviceInstant(order.estimated_delivery_at);
+            const overdue = !CLOSED_STATUSES.includes(order.status) && promised.getTime() < Date.now();
             return (
               <button key={order.id} className="service-agenda-card" onClick={() => open(order)}>
                 <div className="service-agenda-time">
                   <Clock />
-                  <b>{promised.toLocaleTimeString('es-CO', { hour: 'numeric', minute: '2-digit' })}</b>
-                  {week && <small>{promised.toLocaleDateString('es-CO')}</small>}
+                  <b>{promised.toLocaleTimeString('es-CO', { hour: 'numeric', minute: '2-digit', timeZone: SERVICE_TIME_ZONE })}</b>
+                  {week && <small>{promised.toLocaleDateString('es-CO', { timeZone: SERVICE_TIME_ZONE })}</small>}
                 </div>
                 <div className="service-agenda-line" />
                 <div className="service-agenda-device">
@@ -799,7 +793,8 @@ function AgendaBoard({ date, setDate, week, openWeek, technicianSelect, search, 
                   <div>
                     <small>ORDEN {order.order_number}</small>
                     <b>{order.device_brand} {order.device_model}</b>
-                    <p>{order.customer_name}{order.customer_phone ? ` · ${order.customer_phone}` : ''}</p>
+                    <p>{order.customer_name} · {order.technician_name || 'Sin técnico asignado'}</p>
+                    {overdue && <small className="service-order-overdue">Entrega atrasada</small>}
                   </div>
                 </div>
                 <span className={`service-status status-${String(order.status).replace(/\W/g, '-').toLowerCase()}`}>{order.status}</span>
@@ -812,7 +807,7 @@ function AgendaBoard({ date, setDate, week, openWeek, technicianSelect, search, 
         <div className="service-agenda-empty">
           <CalendarDays />
           <b>No hay equipos programados</b>
-          <p>Cuando registres una fecha y hora prometida en una orden, aparecerá aquí automáticamente.</p>
+          <p>Prueba otra fecha o ajusta la búsqueda y el técnico. Las órdenes aparecen cuando tienen una fecha prometida.</p>
         </div>
       )}
     </section>
@@ -1018,27 +1013,10 @@ function OrderLookupModal({ mode, orders, close, continueWithOrder }: any) {
 }
 
 function formatServiceDateTime(value: any) {
-  const date = new Date(value);
+  const date = serviceInstant(value);
   return Number.isNaN(date.getTime())
     ? ''
-    : date.toLocaleString('es-CO', { dateStyle: 'short', timeStyle: 'short' });
-}
-
-function currentStatusMoment(order: any) {
-  if (order.status === 'Entregado' && order.delivered_at) return order.delivered_at;
-  const event = Array.isArray(order.events)
-    ? order.events.find((item: any) => item.to_status === order.status)
-    : null;
-  return event?.created_at || order.updated_at || order.created_at;
-}
-
-function currentStatusDateLabel(status: string) {
-  if (status === 'Entregado') return 'Entregada';
-  if (status === 'Reparado / listo para entregar') return 'Lista para entrega desde';
-  if (status === 'Esperando respuesta del cliente') return 'Esperando respuesta desde';
-  if (status === 'Sin reparación') return 'Marcada sin reparación';
-  if (status === 'Cancelado') return 'Cancelada';
-  return 'Recibida';
+    : date.toLocaleString('es-CO', { dateStyle: 'short', timeStyle: 'short', timeZone: SERVICE_TIME_ZONE });
 }
 
 function paymentKindLabel(kind: string) {
@@ -1046,7 +1024,10 @@ function paymentKindLabel(kind: string) {
 }
 
 function OrderCard({ order, open }: any) {
-  const statusMoment = formatServiceDateTime(currentStatusMoment(order));
+  const total = Number(order.final_total || order.estimated_total || 0);
+  const balance = Math.max(0, total - Number(order.paid_total || 0));
+  const promised = formatServiceDateTime(order.estimated_delivery_at);
+  const overdue = promised && !CLOSED_STATUSES.includes(order.status) && serviceInstant(order.estimated_delivery_at).getTime() < Date.now();
   return (
     <button
       className={`service-order-card ${CLOSED_STATUSES.includes(order.status) ? 'service-order-card-closed' : ''}`}
@@ -1062,14 +1043,12 @@ function OrderCard({ order, open }: any) {
           </b>
           <small>
             {order.customer_name} · {order.customer_phone}
-            {statusMoment
-              ? ` · ${currentStatusDateLabel(order.status)}: ${statusMoment}`
-              : ''}
-            {order.estimated_delivery_at
-              ? ` · Prometida: ${new Date(order.estimated_delivery_at).toLocaleString('es-CO', { dateStyle: 'short', timeStyle: 'short' })}`
-              : ''}
           </small>
         </div>
+      </div>
+      <div className="service-order-schedule">
+        <small>{order.technician_name || 'Sin técnico asignado'}</small>
+        <small className={overdue ? 'service-order-overdue' : ''}>{promised ? 'Prometida · ' + promised : 'Sin fecha prometida'}</small>
       </div>
       <span
         className={`service-status status-${String(order.status).replace(/\W/g, '-').toLowerCase()}`}
@@ -1077,13 +1056,8 @@ function OrderCard({ order, open }: any) {
         {order.status}
       </span>
       <div className="service-money">
-        <small>Pagado / estimado</small>
-        <b>
-          {money.format(Number(order.paid_total || 0))} /{' '}
-          {money.format(
-            Number(order.final_total || order.estimated_total || 0),
-          )}
-        </b>
+        <small>{total ? 'Saldo pendiente' : 'Valor estimado'}</small>
+        <b>{total ? money.format(balance) : 'Por cotizar'}</b>
       </div>
       <ChevronRight />
     </button>
@@ -1315,7 +1289,7 @@ function ServiceForm({ form, setForm, orders, close, save, busy, formError, clea
           )}
           <ReceptionPhotos
             value={form.photos || []}
-            onChange={(photos) => setForm({ ...form, photos })}
+            onChange={(photos) => setForm((current: any) => ({ ...current, photos }))}
           />
           <h4>Servicio y valores</h4>
           {area(
@@ -1372,7 +1346,7 @@ function ServiceForm({ form, setForm, orders, close, save, busy, formError, clea
           {area('notes', 'Observaciones internas', 'Información adicional')}
           <label className="service-wide service-payment-print-option">
             <Switch checked={Boolean(form.printReceipt)} onCheckedChange={printReceipt => setForm({ ...form, printReceipt })} />
-            <span>Imprimir dos copias al guardar</span>
+            <span><b>Imprimir dos copias al guardar</b><small>Una copia para el cliente y otra para el taller.</small></span>
           </label>
         </div>
         <footer>
@@ -1383,7 +1357,7 @@ function ServiceForm({ form, setForm, orders, close, save, busy, formError, clea
           >
             Cancelar
           </Button>
-          <Button disabled={busy} onClick={save}>
+          <Button className="service-intake-save" disabled={busy} onClick={save}>
             {busy ? 'Guardando…' : form.printReceipt ? 'Crear e imprimir' : 'Crear orden'}
           </Button>
         </footer>
@@ -1394,11 +1368,7 @@ function ServiceForm({ form, setForm, orders, close, save, busy, formError, clea
 
 function ModernDateTimeField({ label, value, onChange }: any) {
   const [date = '', time = ''] = String(value || '').split('T');
-  const localDate = (offset = 0) => {
-    const d = new Date();
-    d.setDate(d.getDate() + offset);
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-  };
+  const localDate = (offset = 0) => serviceDayOffset(offset);
   const setDate = (next: string) =>
     onChange(next ? `${next}T${time || '09:00'}` : '');
   const setTime = (next: string) =>
@@ -2184,7 +2154,7 @@ function DeviceKeyControl({ orderId }: { orderId: number }) {
 }
 
 function RescheduleControl({ order, onSaved }: any) {
-  const [date, setDate] = useState(String(order.estimated_delivery_at || '').slice(0,16));
+  const [date, setDate] = useState(serviceDateTimeInput(order.estimated_delivery_at));
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -2295,7 +2265,7 @@ function ServiceReceipt({ order, settings, copy }: any) {
           <p>
             <span>Entrega prometida</span>
             <b>
-              {new Date(order.estimated_delivery_at).toLocaleString('es-CO')}
+              {formatServiceDateTime(order.estimated_delivery_at)}
             </b>
           </p>
         )}

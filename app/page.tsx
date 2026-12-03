@@ -290,7 +290,7 @@ export default function Home() {
     return () => { window.clearInterval(interval); document.removeEventListener('visibilitychange', onVisible); };
   }, [account, businessReady, online]);
   const cashOpen = Boolean(cashShift);
-  const todayLabel = new Intl.DateTimeFormat('es-CO', { weekday: 'long', day: 'numeric', month: 'long' }).format(new Date());
+  const todayLabel = new Intl.DateTimeFormat('es-CO', { weekday: 'long', day: 'numeric', month: 'long', timeZone: section === 'Órdenes de servicio' ? 'America/Bogota' : undefined }).format(new Date());
   const lines = products.filter((p) => cart[p.id]);
   const total = useMemo(() => lines.reduce((sum, p) => sum + (cartPrices[p.id] ?? p.price) * cart[p.id], 0), [cart, cartPrices, lines]);
   const setQty = (id: number, qty: number) => {
