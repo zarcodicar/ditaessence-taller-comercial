@@ -319,7 +319,7 @@ async function initializeTables() {
     try { await env.DB.prepare(statement).run(); } catch { /* La columna ya existe. */ }
   }
   // Campos añadidos de forma aditiva: no reemplazan ni recalculan órdenes existentes.
-  for (const statement of ["ALTER TABLE pos_service_payments ADD COLUMN request_ref TEXT", "ALTER TABLE pos_service_orders ADD COLUMN diagnosis TEXT NOT NULL DEFAULT ''", "ALTER TABLE pos_service_orders ADD COLUMN technical_report TEXT NOT NULL DEFAULT ''", "ALTER TABLE pos_service_orders ADD COLUMN parts_used TEXT NOT NULL DEFAULT ''", "ALTER TABLE pos_service_orders ADD COLUMN estimated_delivery_at TEXT", "ALTER TABLE pos_service_orders ADD COLUMN customer_authorized INTEGER NOT NULL DEFAULT 0", "ALTER TABLE pos_service_orders ADD COLUMN authorized_at TEXT", "ALTER TABLE pos_service_orders ADD COLUMN repair_completed_at TEXT", "ALTER TABLE pos_service_orders ADD COLUMN delivery_recipient TEXT NOT NULL DEFAULT ''", "ALTER TABLE pos_service_orders ADD COLUMN delivery_document TEXT NOT NULL DEFAULT ''", "ALTER TABLE pos_service_orders ADD COLUMN delivery_notes TEXT NOT NULL DEFAULT ''"]) {
+  for (const statement of ["ALTER TABLE pos_service_orders ADD COLUMN intake_quoted BOOLEAN", "ALTER TABLE pos_service_payments ADD COLUMN request_ref TEXT", "ALTER TABLE pos_service_orders ADD COLUMN diagnosis TEXT NOT NULL DEFAULT ''", "ALTER TABLE pos_service_orders ADD COLUMN technical_report TEXT NOT NULL DEFAULT ''", "ALTER TABLE pos_service_orders ADD COLUMN parts_used TEXT NOT NULL DEFAULT ''", "ALTER TABLE pos_service_orders ADD COLUMN estimated_delivery_at TEXT", "ALTER TABLE pos_service_orders ADD COLUMN customer_authorized INTEGER NOT NULL DEFAULT 0", "ALTER TABLE pos_service_orders ADD COLUMN authorized_at TEXT", "ALTER TABLE pos_service_orders ADD COLUMN repair_completed_at TEXT", "ALTER TABLE pos_service_orders ADD COLUMN delivery_recipient TEXT NOT NULL DEFAULT ''", "ALTER TABLE pos_service_orders ADD COLUMN delivery_document TEXT NOT NULL DEFAULT ''", "ALTER TABLE pos_service_orders ADD COLUMN delivery_notes TEXT NOT NULL DEFAULT ''"]) {
     try { await env.DB.prepare(statement).run(); } catch { /* La columna ya existe. */ }
   }
   await env.DB.prepare("UPDATE pos_service_orders SET repair_completed_at=COALESCE((SELECT created_at FROM pos_service_order_events WHERE order_id=pos_service_orders.id AND event_type='Proceso técnico' ORDER BY id DESC LIMIT 1),updated_at) WHERE repair_completed_at IS NULL AND status IN ('Reparado / listo para entregar','Entregado')").run();
@@ -526,6 +526,33 @@ export async function GET(request: Request) {
     if (result === undefined) return json({ error: 'No fue posible recuperar la clave del equipo.' }, 503);
     if (!result) return json({ error: 'No encontramos esa orden.' }, 404);
     return json(result, 200, { 'Cache-Control': 'no-store' });
+  }
+  if (url.searchParams.get('resource') === 'service-customers') {
+    if (!user || !canUseServices(user)) return json({error:'No tienes permiso para consultar clientes de taller.'},403);
+    const search = String(url.searchParams.get('search') || '').trim().slice(0,100);
+    if (search.length < 3) return json({customers:[]});
+    const query = search.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase();
+    const digits = search.replace(/[^0-9]/g,'');
+    const result = await env.DB.prepare(`
+      WITH matches AS (
+        SELECT id, customer_name AS name, customer_phone AS phone, customer_document AS document,
+          COALESCE(NULLIF(lower(regexp_replace(customer_document,'[^[:alnum:]]','','g')),''),
+                   NULLIF(regexp_replace(customer_phone,'[^0-9]','','g'),''),
+                   lower(customer_name)) AS customer_key
+        FROM pos_service_orders
+        WHERE business_id=? AND (
+          strpos(translate(lower(customer_name),'áéíóúüñ','aeiouun'),?)>0
+          OR strpos(lower(customer_document),?)>0
+          OR (length(?)>=3 AND (strpos(regexp_replace(customer_phone,'[^0-9]','','g'),?)>0
+             OR strpos(regexp_replace(customer_document,'[^0-9]','','g'),?)>0))
+        )
+      ), unique_matches AS (
+        SELECT DISTINCT ON (customer_key) id, name, phone, document
+        FROM matches ORDER BY customer_key,id DESC
+      )
+      SELECT name,phone,document FROM unique_matches ORDER BY id DESC LIMIT 8
+    `).bind(user.businessId,query,query,digits,digits,digits).all();
+    return json({customers:result.results},200,{'Cache-Control':'no-store'});
   }
   if (url.searchParams.get('resource') === 'service-orders') {
     if (!user || !canUseServices(user)) return json({ error: 'No tienes permiso para consultar las órdenes de servicio.' }, 403);
@@ -1010,6 +1037,8 @@ export async function POST(request: Request) {
     if(!Array.isArray(photos)||photos.length>4||photos.some((p:any)=>typeof p!=='string'||p.length>700000||!/^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(p)))return json({error:'Fotos no válidas. Adjunta hasta 4 imágenes.'},400);
     const initialPayment = Number(data.initialPayment || 0), initialMethod = String(data.initialPaymentMethod || 'Efectivo');
     if (!Number.isSafeInteger(initialPayment) || initialPayment < 0 || !['Efectivo','Tarjeta','Transferencia'].includes(initialMethod)) return json({error:'Abono inicial no válido.'},400);
+    const hasQuote = data.estimatedTotal !== undefined && data.estimatedTotal !== null && String(data.estimatedTotal).trim() !== '';
+    if (hasQuote && (!Number.isSafeInteger(Number(data.estimatedTotal)) || Number(data.estimatedTotal) < 0 || Number(data.estimatedTotal) > 2147483647)) return json({error:'Ingresa un valor estimado válido en pesos.'},400);
     const promised = String(data.estimatedDeliveryAt || '');
     if (promised && !Number.isFinite(Date.parse(promised))) return json({error:'Fecha de entrega no válida.'},400);
     const createdAt = now(), clientRef = String(data.clientId || '').trim() || null;
@@ -1028,7 +1057,7 @@ export async function POST(request: Request) {
       const insert = await db.prepare(`INSERT INTO pos_service_orders (business_id,order_number,customer_name,customer_phone,customer_document,device_type,device_brand,device_model,device_identifier,device_password,accessories,physical_condition,reported_issue,planned_service,notes,status,estimated_total,parts_cost,final_total,created_by_user_id,created_by_name,created_at,updated_at,client_ref,technician_user_id,technician_name) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'Recibido',?,?,?,?,?,?,?, ?,NULL,'')`).bind(actor.businessId,orderNumber,String(data.customerName).trim(),String(data.customerPhone).trim(),String(data.customerDocument||'').trim(),deviceType,String(data.deviceBrand).trim(),String(data.deviceModel).trim(),String(data.deviceIdentifier||'').trim(),encryptDeviceKey(String(data.devicePassword||'').trim(),actor.businessId),String(data.accessories||'').trim(),String(data.physicalCondition||'').trim(),String(data.reportedIssue||'').trim(),String(data.plannedService||'').trim(),String(data.notes||'').trim(),Math.max(0,Math.round(Number(data.estimatedTotal)||0)),Math.max(0,Math.round(Number(data.partsCost)||0)),Math.max(0,Math.round(Number(data.finalTotal)||0)),actor.id,actor.name,createdAt,createdAt,clientRef).run();
       const id = Number(insert.meta.last_row_id);
       for(const photo of photos)await db.prepare('INSERT INTO pos_service_photos (business_id,order_id,image) VALUES (?,?,?)').bind(actor.businessId,id,photo).run();
-      await db.prepare('UPDATE pos_service_orders SET estimated_delivery_at=? WHERE id=? AND business_id=?').bind(promised||null,id,actor.businessId).run();
+      await db.prepare('UPDATE pos_service_orders SET estimated_delivery_at=?,intake_quoted=? WHERE id=? AND business_id=?').bind(promised||null,hasQuote,id,actor.businessId).run();
       if (initialPayment > 0) {
         const column = initialMethod==='Efectivo'?'repair_cash_income':initialMethod==='Tarjeta'?'repair_card_income':'repair_transfer_income';
         await db.prepare('INSERT INTO pos_service_payments (business_id,order_id,shift_id,kind,payment_method,amount,actor_name,created_at) VALUES (?,?,?,?,?,?,?,?)').bind(actor.businessId,id,cashShift.id,'Anticipo',initialMethod,initialPayment,actor.name,createdAt).run();

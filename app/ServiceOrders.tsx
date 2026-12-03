@@ -14,9 +14,12 @@ import {
   Wrench,
   Search,
   Smartphone,
+  UserRound,
   X,
 } from 'lucide-react';
 import { SERVICE_TIME_ZONE, serviceDay, serviceDayOffset, serviceInstant, serviceDateTimeInput } from './service-time';
+import { es } from 'date-fns/locale';
+import { Calendar } from '@/components/ui/calendar';
 import { Button } from '@/components/ui/button';
 import { Switch } from "@/components/ui/switch";
 import { ReceptionPhotos, SavedServicePhotos } from './ServicePhotos';
@@ -181,8 +184,8 @@ export function ServiceOrders({
   }, []);
   const create = async () => {
     if (creatingRequest.current) return;
-    if (!String(form.customerDocument || '').trim()) {
-      setFormError('Escribe el documento o cédula del cliente para poder crear la orden.');
+    if (['customerName', 'customerPhone', 'customerDocument', 'deviceBrand', 'deviceModel'].some(key => !String(form[key] || '').trim())) {
+      setFormError('Completa los datos obligatorios del cliente y del equipo.');
       return;
     }
     setFormError('');
@@ -669,7 +672,7 @@ export function ServiceOrders({
           form={form}
           setForm={setForm}
           orders={orders}
-          close={() => { setFormError(''); setCreating(false); }}
+          close={() => { setFormError(''); setForm(emptyForm); setCreating(false); }}
           save={create}
           busy={busy}
           formError={formError}
@@ -1026,6 +1029,7 @@ function paymentKindLabel(kind: string) {
 function OrderCard({ order, open }: any) {
   const total = Number(order.final_total || order.estimated_total || 0);
   const balance = Math.max(0, total - Number(order.paid_total || 0));
+  const quoted = total > 0 || order.intake_quoted === true;
   const promised = formatServiceDateTime(order.estimated_delivery_at);
   const overdue = promised && !CLOSED_STATUSES.includes(order.status) && serviceInstant(order.estimated_delivery_at).getTime() < Date.now();
   return (
@@ -1056,8 +1060,8 @@ function OrderCard({ order, open }: any) {
         {order.status}
       </span>
       <div className="service-money">
-        <small>{total ? 'Saldo pendiente' : 'Valor estimado'}</small>
-        <b>{total ? money.format(balance) : 'Por cotizar'}</b>
+        <small>{quoted ? 'Saldo pendiente' : 'Valor estimado'}</small>
+        <b>{quoted ? money.format(balance) : 'Por cotizar'}</b>
       </div>
       <ChevronRight />
     </button>
@@ -1126,6 +1130,7 @@ function DeviceMemoryField({
       </label>
       <input
         id={`service-${field}`}
+        required
         value={form[field]}
         onFocus={() => setOpen(true)}
         onBlur={() => window.setTimeout(() => setOpen(false), 150)}
@@ -1163,266 +1168,175 @@ function DeviceMemoryField({
   );
 }
 
+type IntakeCustomer = { name: string; phone: string; document: string };
+
+function IntakeCustomerSearch({ select }: { select: (customer: IntakeCustomer) => void }) {
+  const [query, setQuery] = useState('');
+  const [result, setResult] = useState<{ query: string; customers: IntakeCustomer[]; failed?: boolean }>();
+  const term = query.trim();
+  useEffect(() => {
+    if (term.length < 3) return;
+    const request = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const response = await fetch('/api/auth?resource=service-customers&search=' + encodeURIComponent(term), { signal: request.signal, cache: 'no-store' });
+        if (!response.ok) throw new Error();
+        const data = await response.json();
+        setResult({ query: term, customers: data.customers });
+      } catch {
+        if (request.signal.aborted) return;
+        setResult({ query: term, customers: [], failed: true });
+      }
+    }, 200);
+    return () => { window.clearTimeout(timer); request.abort(); };
+  }, [term]);
+  const matches = result?.query === term ? result : undefined;
+  return <div className="service-wide intake-customer-search">
+    <label>Buscar cliente existente<input type="search" autoComplete="off" maxLength={100} value={query} onChange={event => setQuery(event.target.value)} placeholder="Nombre, teléfono o documento" /></label>
+    {term.length >= 3 && <div className="intake-customer-results" aria-live="polite">
+      {!matches && <p>Buscando clientes…</p>}
+      {matches?.failed && <p>No se pudo consultar el historial. Puedes ingresar los datos del cliente.</p>}
+      {matches && !matches.failed && !matches.customers.length && <p>Sin coincidencias. Puedes ingresar los datos del cliente.</p>}
+      {matches?.customers.map(customer => <button type="button" key={JSON.stringify(customer)} onClick={() => { select(customer); setQuery(''); }}>
+        <b>{customer.name}</b><small>{[customer.phone, customer.document].filter(Boolean).join(' · ')}</small>
+      </button>)}
+    </div>}
+  </div>;
+}
+
 function ServiceForm({ form, setForm, orders, close, save, busy, formError, clearFormError }: any) {
   const brands = useMemo(() => rememberedDeviceValues(orders, 'device_brand'), [orders]);
   const models = useMemo(() => rememberedDeviceValues(orders, 'device_model'), [orders]);
-  const digits = (value: unknown) => String(value || '').replace(/[^0-9]/g, '');
-  const document = digits(form.customerDocument);
-  const phone = digits(form.customerPhone);
-  const matchingCustomer = orders.find((order: any) =>
-    (document.length >= 5 && digits(order.customer_document) === document) ||
-    (!document && phone.length >= 7 && digits(order.customer_phone) === phone),
-  );
-  const formatMoneyInput = (value: any) =>
-    value
-      ? `$ ${Number(String(value).replace(/\D/g, '')).toLocaleString('es-CO')}`
-      : '';
-  const field = (
-    key: string,
-    label: string,
-    placeholder = '',
-    required = false,
-    type = 'text',
-  ) => (
-    <label className={key === 'customerDocument' && formError ? 'service-field-invalid' : ''}>
-      {label}
-      {required && ' *'}
-      <input
-        type={type === 'number' ? 'text' : type}
-        inputMode={type === 'number' ? 'numeric' : undefined}
-        value={type === 'number' ? formatMoneyInput(form[key]) : form[key]}
-        onChange={(event) => {
-          if (key === 'customerDocument') clearFormError?.();
-          setForm({
-            ...form,
-            [key]:
-              type === 'number'
-                ? event.target.value.replace(/\D/g, '')
-                : event.target.value,
-          });
-        }}
-        placeholder={placeholder}
-        required={required}
-      />
+  const [showKey, setShowKey] = useState(false);
+  const [discard, setDiscard] = useState(false);
+  const dirty = Object.entries(form).some(([key, value]) => Array.isArray(value) ? value.length > 0 : Boolean(value) && value !== emptyForm[key as keyof typeof emptyForm]);
+  const quoted = String(form.estimatedTotal ?? '') !== '';
+  const balance = Math.max(0, Number(form.estimatedTotal || 0) - Number(form.initialPayment || 0));
+  const update = (values: Record<string, unknown>) => {
+    clearFormError();
+    setForm((current: any) => ({ ...current, ...values }));
+  };
+  const requestClose = () => {
+    if (busy) return;
+    if (dirty) setDiscard(true);
+    else close();
+  };
+  useEffect(() => {
+    if (!dirty && !busy) return;
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ''; };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [dirty, busy]);
+  const field = (key: string, label: string, placeholder = '', required = false, type = 'text') => (
+    <label>{label}{required ? ' *' : ''}
+      <input required={required} type={type} value={form[key] ?? ''} onChange={event => update({ [key]: event.target.value })} placeholder={placeholder} />
     </label>
   );
-  const area = (
-    key: string,
-    label: string,
-    placeholder = '',
-    required = false,
-  ) => (
-    <label className="service-wide">
-      {label}
-      {required && ' *'}
-      <textarea
-        value={form[key]}
-        onChange={(event) => setForm({ ...form, [key]: event.target.value })}
-        placeholder={placeholder}
-      />
-    </label>
+  const area = (key: string, label: string, placeholder: string) => (
+    <label className="service-wide">{label}<textarea rows={2} value={form[key] || ''} onChange={event => update({ [key]: event.target.value })} placeholder={placeholder} /></label>
+  );
+  const moneyField = (key: string, label: string, placeholder: string) => (
+    <label>{label}<input type="text" inputMode="numeric" value={moneyInput(form[key] ?? '')} onChange={event => update({ [key]: event.target.value.replace(/\D/g, '') })} placeholder={placeholder} /></label>
   );
   return (
-    <div
-      className="service-modal-backdrop"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) close();
-      }}
-    >
-      <section className="service-modal service-intake-modal" role="dialog" aria-modal="true" aria-labelledby="service-intake-title">
+    <div className="service-modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) requestClose(); }}>
+      <form className="service-modal service-intake-modal service-intake-redesign" role="dialog" aria-modal="true" aria-labelledby="service-intake-title"
+        onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); if (discard) setDiscard(false); else requestClose(); } }}
+        onSubmit={event => { event.preventDefault(); if (!busy && !discard) void save(); }}>
         <header>
-          <div>
-            <h3 id="service-intake-title">Nueva orden de servicio</h3>
-            <p>Registra exactamente cómo se recibe el equipo.</p>
-          </div>
-          <button type="button" aria-label="Cerrar" onClick={close}>
-            <X />
-          </button>
+          <div><h3 id="service-intake-title">Nueva orden de servicio</h3><p>Recepción del equipo · Los campos marcados con * son obligatorios.</p></div>
+          <button type="button" aria-label="Cerrar" disabled={busy} onClick={requestClose}><X /></button>
         </header>
-        <div className="service-form">
-          <h4>Cliente</h4>
-          {field('customerName', 'Nombre completo', 'Ej. Laura Gómez', true)}
-          {field('customerPhone', 'Teléfono', 'Ej. 315 000 0000', true)}
-          {field('customerDocument', 'Documento', 'Ej. 1000000000', true)}
-          {matchingCustomer && <Button type="button" variant="outline" onClick={() => {
-            clearFormError?.();
-            setForm({
-              ...form,
-              customerName: matchingCustomer.customer_name,
-              customerPhone: matchingCustomer.customer_phone,
-              customerDocument: matchingCustomer.customer_document,
-            });
-          }}>Usar datos de {matchingCustomer.customer_name}</Button>}
-          {formError && <p className="service-form-error" role="alert">{formError}</p>}
-          <span />
-          <h4>Equipo</h4>
-          <label>
-            Tipo de dispositivo
-            <select value={form.deviceType} onChange={(event) => setForm({ ...form, deviceType: event.target.value })}>
-              <option>Celular</option><option>Computador portátil</option><option>Computador de escritorio</option><option>Tablet</option><option>Consola</option><option>Otro</option>
-            </select>
-          </label>
-          <span />
-          <DeviceMemoryField
-            field="deviceBrand"
-            label="Marca"
-            placeholder="Ej. Samsung"
-            values={brands}
-            form={form}
-            setForm={setForm}
-          />
-          <DeviceMemoryField
-            field="deviceModel"
-            label="Modelo"
-            placeholder="Ej. Galaxy A54"
-            values={models}
-            form={form}
-            setForm={setForm}
-          />
-          {field('deviceIdentifier', 'IMEI o serial', 'Opcional')}
-          {field('devicePassword', 'Clave, patrón o contraseña', 'Opcional', false, 'password')}
-          {area('accessories', 'Accesorios recibidos', 'Cargador, funda, SIM…')}
-          {area(
-            'physicalCondition',
-            'Estado físico al recibir',
-            'Rayones, golpes, pantalla…',
-          )}
-          <ReceptionPhotos
-            value={form.photos || []}
-            onChange={(photos) => setForm((current: any) => ({ ...current, photos }))}
-          />
-          <h4>Servicio y valores</h4>
-          {area(
-            'plannedService',
-            'Diagnóstico o reparación prevista',
-            'Trabajo que se revisará',
-          )}
-          {field(
-            'estimatedTotal',
-            'Valor estimado ($)',
-            'Déjalo vacío si aún no se ha cotizado',
-            false,
-            'number',
-          )}
-          <label>
-            Abono inicial ($)
-            <input
-              type="text"
-              inputMode="numeric"
-              value={
-                form.initialPayment
-                  ? `$ ${Number(form.initialPayment).toLocaleString('es-CO')}`
-                  : ''
-              }
-              onChange={(e) =>
-                setForm({
-                  ...form,
-                  initialPayment: e.target.value.replace(/\D/g, ''),
-                })
-              }
-              placeholder="Opcional"
-            />
-          </label>
-          {Number(form.initialPayment) > 0 && <label>
-            Medio de pago
-            <select
-              value={form.initialPaymentMethod || 'Efectivo'}
-              onChange={(e) =>
-                setForm({ ...form, initialPaymentMethod: e.target.value })
-              }
-            >
-              <option>Efectivo</option>
-              <option>Tarjeta</option>
-              <option>Transferencia</option>
-            </select>
-          </label>}
-          <ModernDateTimeField
-            label="Fecha y hora prometida"
-            value={form.estimatedDeliveryAt || ''}
-            onChange={(estimatedDeliveryAt: string) =>
-              setForm({ ...form, estimatedDeliveryAt })
-            }
-          />
-          {area('notes', 'Observaciones internas', 'Información adicional')}
-          <label className="service-wide service-payment-print-option">
-            <Switch checked={Boolean(form.printReceipt)} onCheckedChange={printReceipt => setForm({ ...form, printReceipt })} />
-            <span><b>Imprimir dos copias al guardar</b><small>Una copia para el cliente y otra para el taller.</small></span>
-          </label>
+        <div className="service-form intake-layout">
+          <section className="intake-block">
+            <h4><UserRound /> Información del cliente</h4>
+            <IntakeCustomerSearch select={customer => update({customerName: customer.name, customerPhone: customer.phone, customerDocument: customer.document})} />
+            {field('customerName', 'Nombre completo', 'Nombre y apellido', true)}
+            {field('customerPhone', 'Teléfono', 'Ej. 315 000 0000', true, 'tel')}
+            {field('customerDocument', 'Documento', 'Número de documento', true)}
+          </section>
+          <section className="intake-block">
+            <h4><Smartphone /> Información del equipo</h4>
+            <label>Tipo de dispositivo<select value={form.deviceType} onChange={event => update({deviceType: event.target.value})}>
+              {['Celular','Computador portátil','Computador de escritorio','Tablet','Consola','Otro'].map(type => <option key={type}>{type}</option>)}
+            </select></label>
+            {field('deviceIdentifier', 'IMEI o serial', 'Opcional')}
+            <DeviceMemoryField field="deviceBrand" label="Marca" placeholder="Ej. Samsung" values={brands} form={form} setForm={setForm} />
+            <DeviceMemoryField field="deviceModel" label="Modelo" placeholder="Ej. Galaxy A54" values={models} form={form} setForm={setForm} />
+            <div className="intake-key service-wide">
+              {field('devicePassword','Clave, patrón o contraseña','Opcional',false,showKey ? 'text' : 'password')}
+              <Button type="button" variant="outline" aria-pressed={showKey} onClick={() => setShowKey(value => !value)}>{showKey ? 'Ocultar' : 'Mostrar'}</Button>
+            </div>
+            {field('accessories','Accesorios recibidos','Cargador, funda, SIM…')}
+            {field('physicalCondition','Estado físico al recibir','Rayones, golpes, pantalla…')}
+          </section>
+          <section className="intake-block">
+            <h4><CalendarDays /> Servicio y programación</h4>
+            {area('plannedService','Diagnóstico o reparación prevista','Trabajo que se revisará')}
+            <ModernDateTimeField value={form.estimatedDeliveryAt || ''} onChange={(estimatedDeliveryAt: string) => update({ estimatedDeliveryAt })} />
+            {area('notes','Observaciones internas','Información adicional')}
+          </section>
+          <section className="intake-block">
+            <h4><Banknote /> Valores y recepción</h4>
+            {moneyField('estimatedTotal','Valor estimado', 'Por cotizar')}
+            {moneyField('initialPayment','Abono inicial', 'Opcional')}
+            {Number(form.initialPayment) > 0 && <label>Medio de pago<select value={form.initialPaymentMethod || 'Efectivo'} onChange={event => update({initialPaymentMethod: event.target.value})}>
+              <option>Efectivo</option><option>Tarjeta</option><option>Transferencia</option>
+            </select></label>}
+            <p className="intake-balance service-wide" aria-live="polite"><span>{quoted ? 'Saldo pendiente estimado' : 'Estado de la cotización'}</span><b>{quoted ? money.format(balance) : 'Por cotizar'}</b></p>
+            <ReceptionPhotos value={form.photos || []} onChange={photos => update({photos})} />
+            <label className="service-wide service-payment-print-option">
+              <Switch checked={Boolean(form.printReceipt)} onCheckedChange={printReceipt => update({printReceipt})} />
+              <span><b>Imprimir dos copias al guardar</b><small>Una para el cliente y otra para el taller.</small></span>
+            </label>
+          </section>
         </div>
         <footer>
-          <Button
-            variant="outline"
-            className="service-cancel-button"
-            onClick={close}
-          >
-            Cancelar
-          </Button>
-          <Button className="service-intake-save" disabled={busy} onClick={save}>
-            {busy ? 'Guardando…' : form.printReceipt ? 'Crear e imprimir' : 'Crear orden'}
-          </Button>
+          {formError && <p className="service-form-error intake-footer-message" role="alert">{formError}</p>}
+          {discard ? <>
+            <p className="intake-footer-message" role="alert">Hay cambios sin guardar. ¿Quieres descartarlos?</p>
+            <Button type="button" variant="destructive" onClick={close}>Descartar cambios</Button>
+            <Button type="button" autoFocus onClick={() => setDiscard(false)}>Seguir editando</Button>
+          </> : <>
+            <Button type="button" variant="outline" className="service-cancel-button" disabled={busy} onClick={requestClose}>Cancelar</Button>
+            <Button type="submit" className="service-intake-save" disabled={busy}>{busy ? 'Guardando…' : form.printReceipt ? 'Crear e imprimir' : 'Crear orden'}</Button>
+          </>}
         </footer>
-      </section>
+      </form>
     </div>
   );
 }
 
-function ModernDateTimeField({ label, value, onChange }: any) {
-  const [date = '', time = ''] = String(value || '').split('T');
-  const localDate = (offset = 0) => serviceDayOffset(offset);
-  const setDate = (next: string) =>
-    onChange(next ? `${next}T${time || '09:00'}` : '');
-  const setTime = (next: string) =>
-    onChange(date ? `${date}T${next}` : `${localDate()}T${next}`);
-  const times = Array.from({ length: 96 }, (_, index) => {
-    const hour = Math.floor(index / 4),
-      minute = (index % 4) * 15;
-    return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
-  });
-  const timeLabel = (item: string) =>
-    new Date(`2000-01-01T${item}`).toLocaleTimeString('es-CO', {
-      hour: 'numeric',
-      minute: '2-digit',
-    });
-  return (
-    <fieldset className="service-datetime service-wide">
-      <legend>{label}</legend>
-      <div className="service-date-quick">
-        <button type="button" onClick={() => setDate(localDate())}>
-          Hoy
-        </button>
-        <button type="button" onClick={() => setDate(localDate(1))}>
-          Mañana
-        </button>
-        <button type="button" onClick={() => onChange('')}>
-          Sin fecha
-        </button>
-      </div>
-      <label>
-        <CalendarDays />
-        <span>Fecha</span>
-        <input
-          type="date"
-          value={date}
-          onChange={(e) => setDate(e.target.value)}
-        />
-      </label>
-      <label>
-        <Clock />
-        <span>Hora</span>
-        <select
-          value={time || '09:00'}
-          onChange={(e) => setTime(e.target.value)}
-        >
-          {times.map((item) => (
-            <option key={item} value={item}>
-              {timeLabel(item)}
-            </option>
-          ))}
-        </select>
-      </label>
-    </fieldset>
-  );
+function ModernDateTimeField({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  const [day = '', time = '09:00'] = value.split('T');
+  const today = serviceDayOffset(0);
+  const tomorrow = serviceDayOffset(1);
+  const [calendarOpen, setCalendarOpen] = useState(false);
+  const calendarDay = (key: string) => new Date(key + 'T12:00:00');
+  const calendarKey = (date: Date) => [date.getFullYear(), date.getMonth() + 1, date.getDate()].map(part => String(part).padStart(2, '0')).join('-');
+  const choose = (next: string) => { onChange(next ? next + 'T' + time : ''); setCalendarOpen(false); };
+  const [hour, minute] = time.split(':');
+  const pm = Number(hour) >= 12;
+  const hour12 = Number(hour) % 12 || 12;
+  const setTime = (nextHour: number, nextMinute: string, isPm: boolean) => onChange(day + 'T' + String(nextHour % 12 + (isPm ? 12 : 0)).padStart(2, '0') + ':' + nextMinute);
+  return <fieldset className="intake-schedule service-wide">
+    <legend>Fecha y hora prometida</legend>
+    <div className="intake-date-quick">
+      <button type="button" aria-pressed={day === today} onClick={() => choose(today)}>Hoy</button>
+      <button type="button" aria-pressed={day === tomorrow} onClick={() => choose(tomorrow)}>Mañana</button>
+      <button type="button" aria-pressed={!day} onClick={() => choose('')}>Sin fecha</button>
+      <button type="button" aria-expanded={calendarOpen} onClick={() => setCalendarOpen(open => !open)}><CalendarDays aria-hidden /> Calendario</button>
+    </div>
+    {day && <small className="intake-date-label">{new Intl.DateTimeFormat('es-CO', {dateStyle:'full', timeZone: SERVICE_TIME_ZONE}).format(serviceInstant(day + 'T12:00'))} · Hora de Colombia</small>}
+    {calendarOpen && <Calendar className="intake-calendar" locale={es} mode="single" today={calendarDay(today)} defaultMonth={calendarDay(day || today)} selected={day ? calendarDay(day) : undefined} onSelect={date => choose(date ? calendarKey(date) : '')} />}
+    {day && <div className="intake-clock">
+      <label>Hora<select value={hour12} onChange={event => setTime(Number(event.target.value), minute, pm)}>{Array.from({length:12}, (_,i) => <option key={i+1}>{i+1}</option>)}</select></label>
+      <label>Minutos<select value={minute} onChange={event => setTime(hour12, event.target.value, pm)}>{Array.from({length:60}, (_,i) => String(i).padStart(2,'0')).map(i => <option key={i}>{i}</option>)}</select></label>
+      <label>Período<select value={pm ? 'pm' : 'am'} onChange={event => setTime(hour12, minute, event.target.value === 'pm')}><option value="am">a. m.</option><option value="pm">p. m.</option></select></label>
+    </div>}
+  </fieldset>;
 }
+
 
 function PaymentModal({ order, close, save, busy }: any) {
   const total = Number(order.final_total || order.estimated_total || 0);

@@ -14,7 +14,12 @@ export function ReceptionPhotos({value,onChange}:{value:string[];onChange:(v:str
    }onChange([...value,...images]);
   }catch(e:any){setError(e.message)}finally{setBusy(false)}
  }
- return <div className="service-wide service-reception-photos"><label>Fotos del equipo (opcionales, hasta 4)<input disabled={busy||value.length>=4} type="file" accept="image/jpeg,image/png,image/webp" multiple onChange={e=>{void choose(e.target.files);e.target.value=''}}/></label>{busy&&<p>Preparando fotos…</p>}{error&&<p role="alert">{error}</p>}<div className="service-photos">{value.map((src,index)=><figure key={index}><img src={src} alt={'Foto del equipo '+(index+1)}/><button type="button" disabled={busy} aria-label={'Quitar foto '+(index+1)} onClick={()=>onChange(value.filter((_,i)=>i!==index))}>Quitar</button></figure>)}</div></div>
+ return <div className="service-wide service-reception-photos">
+    <div className="intake-photo-heading"><b>Fotografías del equipo</b><span>{value.length} de 4</span></div>
+    {value.length < 4 && <div className="intake-photo-actions">
+      <label>Adjuntar fotos<input aria-label="Adjuntar fotos" disabled={busy} type="file" accept="image/jpeg,image/png,image/webp" multiple onChange={e=>{void choose(e.target.files);e.target.value=''}} /></label>
+      <label className="intake-camera">Tomar foto<input aria-label="Tomar foto" disabled={busy} type="file" accept="image/*" capture="environment" onChange={e=>{void choose(e.target.files);e.target.value=''}} /></label>
+    </div>}{busy&&<p>Preparando fotos…</p>}{error&&<p role="alert">{error}</p>}<div className="service-photos">{value.map((src,index)=><figure key={index}><img src={src} alt={'Foto del equipo '+(index+1)}/><button type="button" disabled={busy} aria-label={'Quitar foto '+(index+1)} onClick={()=>onChange(value.filter((_,i)=>i!==index))}>Quitar</button></figure>)}</div></div>
 }
 export function SavedServicePhotos({orderId}:{orderId:number}){
  const [photos,setPhotos]=useState<string[]>([]),[error,setError]=useState('');
