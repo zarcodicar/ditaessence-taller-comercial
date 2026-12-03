@@ -33,3 +33,30 @@
 .settings-view input[type="number"] {width:8rem;max-width:100%;padding:.5rem .65rem;border:1px solid #53647a;border-radius:.45rem;background:#111827;color:#eef4ff}
 .settings-view .settings-save {width:auto;max-width:100%;align-self:start}
 @media(max-width:760px){.settings-receipt-layout {grid-template-columns:minmax(0,1fr)}}
+
+.settings-view .pos-setting-row > span:first-child > :is(b,label) {
+  color:#f8fafc;
+  font-size:.9rem;
+  font-weight:750;
+  line-height:1.35;
+}
+.settings-view .settings-price-options > .pos-setting-row {padding:.8rem 0}
+.settings-view .settings-price-options > .pos-setting-row + .pos-setting-row {border-top:1px solid #303846}
+.settings-view .settings-percent-field {display:flex;align-items:center;gap:.45rem;flex:none}
+.settings-view .settings-percent-field input {width:4.5rem}
+.settings-view .settings-audit-filters {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.75rem;margin-bottom:.75rem}
+.settings-view .settings-audit-filters label {display:grid;min-width:0;gap:.35rem;margin:0}
+.settings-view .settings-audit-filters :is(input,select) {box-sizing:border-box;width:100%;min-width:0;height:2.55rem;padding:.45rem .65rem;border:1px solid #465163;border-radius:.55rem;background:#111827;color:#eef4ff;color-scheme:dark}
+@media(max-width:600px) {
+  .settings-view .settings-audit-filters {grid-template-columns:minmax(0,1fr)}
+}
+
+.settings-view .settings-receipt-layout button.settings-secondary[data-slot="button"] {
+  background:#252d3a!important;
+  border-color:#596273!important;
+  color:#f8fafc!important;
+  box-shadow:none!important;
+}
+.settings-view .settings-receipt-layout button.settings-secondary[data-slot="button"]:hover {
+  background:#374151!important;
+}
