@@ -49,6 +49,7 @@ const codeKey = (product: any) => {
 };
 
 export function InventoryControl({
+  initialProduct,
   products,
   openOnEntry = false,
   categories = [],
@@ -84,7 +85,7 @@ export function InventoryControl({
   const [receiving, setReceiving] = useState(false);
   const [filter, setFilter] = useState('Todos');
   const [categoryFilter, setCategoryFilter] = useState('Todas');
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useState(() => products.find((item:any)=>String(item.id)===initialProduct)?.name || '');
   const [form, setForm] = useState(blank());
   const [initialUnits,setInitialUnits] = useState<string[]>([]);
   const savingProduct = useRef(false);

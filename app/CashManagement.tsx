@@ -11,7 +11,7 @@ import { DateRangePicker } from './DateRangePicker';
 const money = new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP', maximumFractionDigits: 0 });
 type CashMovement = { id: number; type: 'in' | 'out'; amount: number; reason: string; actor_name: string; created_at: string; category?: string; reversal_of?: number; reversible?: boolean };
 type Closure = { id: number; opening_amount: number; cash_sales: number; card_sales?: number; transfer_sales?: number; other_sales?: number; repair_cash_income?: number; repair_card_income?: number; repair_transfer_income?: number; sales_count?: number; units_sold?: number; cash_entries: number; cash_outs: number; expected_amount: number; counted_amount: number; difference: number; opened_by_name: string; opened_at: string; closed_by_name: string; closed_at: string; close_observation?: string; movements?: CashMovement[] | string };
-type Props = { canOpen?:boolean; canClose?:boolean; shift: any; paper?: '58mm' | '80mm' | 'A4'; canSeeFinancials?: boolean; canManageCash?: boolean; canRecordMovements?: boolean; onShiftChange: (shift: any) => void; onNotice?: (message: string) => void };
+type Props = { notificationReference?:string; notificationEntity?:string; canOpen?:boolean; canClose?:boolean; shift: any; paper?: '58mm' | '80mm' | 'A4'; canSeeFinancials?: boolean; canManageCash?: boolean; canRecordMovements?: boolean; onShiftChange: (shift: any) => void; onNotice?: (message: string) => void };
 
 function closingResult(value: number) {
   if (value < 0) return { label: 'Faltante', style: 'shortage' };
@@ -32,7 +32,7 @@ export function CashManagement(props: Props) {
     } catch (error: any) { setHistoryError(error.message || 'No fue posible cargar los cierres.'); } finally { setLoading(false); }
   }, [from, props.canManageCash, to]);
   useEffect(() => { void loadClosures(); }, [loadClosures]);
-  return <section className="cash-module"><CashOperations {...props} onClosed={loadClosures} />{props.canManageCash && <CashClosuresHistory paper={props.paper} from={from} to={to} onFromChange={setFrom} onToChange={setTo} closures={closures} loading={loading} error={historyError} onRefresh={loadClosures} />}</section>;
+  return <section className="cash-module"><CashOperations {...props} onClosed={loadClosures} />{props.canManageCash && <CashClosuresHistory reference={props.notificationReference} entity={props.notificationEntity} paper={props.paper} from={from} to={to} onFromChange={setFrom} onToChange={setTo} closures={closures} loading={loading} error={historyError} onRefresh={loadClosures} />}</section>;
 }
 
 function CashOperations({ shift, paper, canOpen, canClose, canSeeFinancials, canManageCash, canRecordMovements, onShiftChange, onNotice, onClosed }: Props & { onClosed: () => Promise<void> }) {
@@ -48,6 +48,7 @@ function CashOperations({ shift, paper, canOpen, canClose, canSeeFinancials, can
   const [reversal, setReversal] = useState<number | null>(null);
   const [reversalReason, setReversalReason] = useState('');
   const [receipt, setReceipt] = useState<Closure | null>(null);
+
   const [finished, setFinished] = useState(false);
   const [showReceipt, setShowReceipt] = useState(false);
   const [error, setError] = useState('');
@@ -188,8 +189,13 @@ function CashOperations({ shift, paper, canOpen, canClose, canSeeFinancials, can
   </section>;
 }
 
-function CashClosuresHistory({ paper, from, to, onFromChange, onToChange, closures, loading, error, onRefresh }: { paper?: Props['paper']; from: string; to: string; onFromChange: (value: string) => void; onToChange: (value: string) => void; closures: Closure[]; loading: boolean; error: string; onRefresh: () => Promise<void> }) {
+function CashClosuresHistory({ reference, entity, paper, from, to, onFromChange, onToChange, closures, loading, error, onRefresh }: { reference?:string; entity?:string; paper?: Props['paper']; from: string; to: string; onFromChange: (value: string) => void; onToChange: (value: string) => void; closures: Closure[]; loading: boolean; error: string; onRefresh: () => Promise<void> }) {
   const [receipt, setReceipt] = useState<Closure | null>(null);
+  useEffect(()=>{
+    if (!reference) return;
+    const closure=closures.find(item=>entity==='turno de caja'?String(item.id)===reference:Array.isArray(item.movements)&&item.movements.some(movement=>String(movement.id)===reference));
+    if(closure)setReceipt(closure);
+  },[closures,entity,reference]);
   const [responsible, setResponsible] = useState('');
   const [balance, setBalance] = useState('');
   const names = [...new Set(closures.map(item => item.closed_by_name).filter(Boolean))].sort();

@@ -44,6 +44,7 @@ export type HistorySale = {
 };
 
 type Props = {
+  initialSale?: string;
   sales: HistorySale[];
   products?: { id: number | string; sku?: string; barcode?: string }[];
   canVoid?: boolean;
@@ -110,7 +111,7 @@ function SaleStatus({ sale }: { sale: HistorySale }) {
   return <span className={"history-status" + (isVoided(sale) ? " is-voided" : "")}>{isVoided(sale) ? "Anulada" : "Vigente"}</span>;
 }
 
-export function SalesHistory({ sales, products, canVoid = false, canExport = true, onVoid, receiptSettings = DEFAULT_RECEIPT_SETTINGS }: Props) {
+export function SalesHistory({ initialSale, sales, products, canVoid = false, canExport = true, onVoid, receiptSettings = DEFAULT_RECEIPT_SETTINGS }: Props) {
   const receipt = normalizeReceiptSettings(receiptSettings);
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
@@ -120,7 +121,7 @@ export function SalesHistory({ sales, products, canVoid = false, canExport = tru
   const [status, setStatus] = useState("");
   const [page, setPage] = useState(1);
   const [rangeKey, setRangeKey] = useState(0);
-  const [selection, setSelection] = useState<{ number: string; mode: "detail" | "receipt" } | null>(null);
+  const [selection, setSelection] = useState<{ number: string; mode: "detail" | "receipt" } | null>(initialSale ? {number:initialSale,mode:"detail"} : null);
   const [voidPrompt, setVoidPrompt] = useState(false);
   const [physicalReturn, setPhysicalReturn] = useState(false);
   const [reason, setReason] = useState("");

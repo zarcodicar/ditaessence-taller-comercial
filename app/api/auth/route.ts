@@ -11,6 +11,8 @@ import { hasDescriptiveVoidReason } from '../../sale-void-reason';
 import { cashCategories } from '../../cash-settings';
 import { ensureLedger, readLedger, createSettlement, paySettlements, compensateSettlement } from '@/db/technician-ledger';
 import { env } from '@/db/railway';
+import { notificationEvent, notificationSettings, scanNotificationIncidents } from '@/db/notifications';
+import { notificationPreferences } from '../../notification-preferences';
 import { DEFAULT_RECEIPT_SETTINGS, receiptSettings } from '../../receipt-settings';
 
 const SESSION = 'cellhouse_session';
@@ -133,6 +135,7 @@ async function seedDemoData() {
       ...(sale.voidedAt ? { voidedAt:date+sale.voidedAt.slice(10) } : {}) };
   });
   await env.DB.transaction(async db => {
+    await db.prepare('SELECT pg_advisory_xact_lock(781236)').first();
     // Cada apertura arranca desde la misma demostración. Durante la visita se
     // puede operar normalmente; el siguiente ingreso recupera este estado.
     for (const table of ['pos_inventory_category_archive','pos_inventory_suppliers','pos_inventory_imports','pos_inventory_units','pos_inventory_adjustments','pos_service_stock_movements','pos_inventory_receipts','pos_technician_settlement_compensations','pos_commission_config_events','pos_returns','pos_service_photos','pos_technician_settlement_items','pos_technician_settlements','pos_service_parts','pos_service_payments','pos_service_order_events','pos_service_orders','pos_service_technician_commissions','pos_service_settings','pos_employees','pos_employee_payroll','pos_cash_movements','pos_cash_shifts','pos_notifications','pos_synced_sales','pos_business_state','pos_sessions']) {
@@ -261,6 +264,11 @@ async function seedDemoData() {
       await db.prepare("INSERT INTO pos_returns (business_id,return_type,source_type,source_id,source_number,amount,payment_method,reason,actor_name,created_at,payment_breakdown,compensates_id) VALUES (?,'compensation','service_order',?,?,15000,'Mixto',?,?,?,?,?)").bind(businessId,String(fixtureOrder.id),fixtureOrder.order_number,'Registro de ejemplo compensado','Demostración',at,mixed,returned.id).run();
       await db.prepare("INSERT INTO pos_returns (business_id,return_type,source_type,source_id,source_number,amount,payment_method,reason,actor_name,created_at,payment_breakdown) VALUES (?,'service_refund','service_order',?,?,15000,'Mixto',?,?,?,?)").bind(businessId,String(fixtureOrder.id),fixtureOrder.order_number,'Reintegro parcial de diagnóstico confirmado','Demostración',at,mixed).run();
     }
+    await db.prepare("UPDATE pos_businesses SET notification_preferences='{}',notification_scan_at=NULL WHERE id=?").bind(businessId).run();
+    const demoActor = {businessId,name:'Demostración'};
+    await notificationEvent(db,demoActor,'critical','Venta anulada','Se anuló una venta de ejemplo.','venta','V-00005','demo:void').run();
+    await notificationEvent(db,demoActor,'warning','Equipo pendiente de entrega','Revisa el estado de entrega de la orden de ejemplo.','orden de servicio','OS-001','demo:delivery').run();
+    if (paidExample) await notificationEvent(db,demoActor,'info','Pago a técnico','Se pagó una liquidación de ejemplo.','liquidación',String(paidExample.id),'demo:payment').run();
     } catch (error: any) {
       throw new Error(`No pudimos preparar ${demoStep} de demostración: ${error?.message || 'error desconocido'}`);
     }
@@ -341,6 +349,10 @@ async function initializeTables() {
     await env.DB.prepare("UPDATE pos_business_state SET receipt_settings=jsonb_set(COALESCE(NULLIF(receipt_settings,'')::jsonb,'{}'::jsonb),'{businessName}','\"DitaPOS Tech\"'::jsonb,true) WHERE id=1 AND lower(COALESCE(receipt_settings,'')) ~ '(cellhouse|sellhost|sell host|ditaessence taller)'").run();
   } catch { /* Una configuración antigua no debe impedir iniciar el POS. */ }
   // También actualiza instalaciones locales que se crearon antes del centro de notificaciones.
+  await env.DB.prepare("ALTER TABLE pos_businesses ADD COLUMN IF NOT EXISTS notification_preferences TEXT NOT NULL DEFAULT '{}', ADD COLUMN IF NOT EXISTS notification_scan_at TEXT").run();
+  await env.DB.prepare("ALTER TABLE pos_notifications ADD COLUMN IF NOT EXISTS archived_at TEXT, ADD COLUMN IF NOT EXISTS event_key TEXT").run();
+  await env.DB.prepare("CREATE UNIQUE INDEX IF NOT EXISTS pos_notification_event_idx ON pos_notifications (business_id,event_key)").run();
+  await env.DB.prepare("CREATE INDEX IF NOT EXISTS pos_notification_browse_idx ON pos_notifications (business_id,archived_at,id DESC)").run();
   for (const statement of ["ALTER TABLE pos_notifications ADD COLUMN severity TEXT NOT NULL DEFAULT 'info'", 'ALTER TABLE pos_notifications ADD COLUMN entity_type TEXT', 'ALTER TABLE pos_notifications ADD COLUMN entity_id TEXT', "ALTER TABLE pos_notifications ADD COLUMN details TEXT NOT NULL DEFAULT '{}' "]) {
     try { await env.DB.prepare(statement).run(); } catch { /* La columna ya existe. */ }
   }
@@ -474,6 +486,11 @@ async function activeCashShift(user: any) {
   if (!await canViewShift(user)) return { id: shift.id, status: shift.status, opened_by_user_id: shift.opened_by_user_id, opened_by_name: shift.opened_by_name, opened_at: shift.opened_at };
   const movements = await env.DB.prepare('SELECT id, shift_id, type, amount, reason, actor_name, created_at, category, reversal_of, (request_id IS NOT NULL AND reversal_of IS NULL) AS reversible FROM pos_cash_movements WHERE shift_id=? ORDER BY id DESC').bind(shift.id).all<any>();
   return { ...shift, movements: cashMovementVisibility(movements.results || [],user) };
+}
+
+async function notificationCounts(businessId: number) {
+  const row = await env.DB.prepare("SELECT COUNT(*) FILTER (WHERE read_at IS NULL) AS unread, COUNT(*) FILTER (WHERE severity='critical') AS critical, COUNT(*) FILTER (WHERE severity='warning') AS warning FROM pos_notifications WHERE business_id=? AND archived_at IS NULL").bind(businessId).first<{unread:string;critical:string;warning:string}>();
+  return {unread:Number(row?.unread||0),critical:Number(row?.critical||0),warning:Number(row?.warning||0)};
 }
 
 export async function GET(request: Request) {
@@ -797,10 +814,36 @@ export async function GET(request: Request) {
       LIMIT 200`).bind(user.businessId, from, from, to, to).all<any>();
     return json({ closures: closures.results || [] });
   }
+  if (url.searchParams.get('view') === 'notifications') {
+    if (user?.role !== 'owner') return json({error:'Solo el propietario puede consultar notificaciones.'},403);
+    const filter = url.searchParams.get('filter') || '';
+    const archived = filter === 'archived';
+    const rawDay = url.searchParams.get('day') || '';
+    const day = /^\d{4}-\d{2}-\d{2}$/.test(rawDay) && Number.isFinite(Date.parse(rawDay)) ? rawDay : '';
+    const page = Math.max(1, Math.min(100000, Math.trunc(Number(url.searchParams.get('page')) || 1)));
+    const conditions = ['business_id=?', archived ? 'archived_at IS NOT NULL' : 'archived_at IS NULL'];
+    const args: unknown[] = [user.businessId];
+    if (filter==='unread') conditions.push('read_at IS NULL');
+    if (['critical','warning','info'].includes(filter)) { conditions.push('severity=?'); args.push(filter); }
+    if (day) {
+      const from = new Date(day+'T05:00:00.000Z');
+      conditions.push('created_at>=? AND created_at<?');
+      args.push(from.toISOString(),new Date(from.getTime()+86400000).toISOString());
+    }
+    const where = conditions.join(' AND ');
+    const [items,total,counts,preferences] = await Promise.all([
+      env.DB.prepare(`SELECT id,type,severity,message,actor_name,entity_type,entity_id,created_at,read_at FROM pos_notifications WHERE ${where} ORDER BY id DESC LIMIT 20 OFFSET ?`).bind(...args,(page-1)*20).all(),
+      env.DB.prepare(`SELECT COUNT(*) AS total FROM pos_notifications WHERE ${where}`).bind(...args).first(),
+      notificationCounts(user.businessId),
+      notificationSettings(env.DB,user.businessId),
+    ]);
+    return json({items:items.results,total:Number((total as {total:string})?.total||0),counts,preferences});
+  }
   const workers = user?.role === 'owner' ? await env.DB.prepare("SELECT id, name, username, role, permissions, employee_id, disabled_at FROM pos_users WHERE business_id=? AND role='worker' ORDER BY name").bind(user.businessId).all<any>() : null;
-  const notifications = user?.role === 'owner' ? await env.DB.prepare('SELECT * FROM pos_notifications WHERE business_id=? ORDER BY id DESC LIMIT 200').bind(user.businessId).all<any>() : null;
+  if (user?.role === 'owner') await scanNotificationIncidents(user.businessId).catch(()=>{});
+  const notifications = user?.role === 'owner' ? await notificationCounts(user.businessId) : null;
   const state = user ? await env.DB.prepare('SELECT products, sales, categories, receipt_settings, category_catalog_version, updated_at FROM pos_business_state WHERE business_id=?').bind(user.businessId).first<any>() : null;
-  return json(businessPayload({ initialized: Number(count?.count || 0) > 0, setupProtected: Boolean(SETUP_TOKEN), accessStatus, user, workers: workers?.results.map(worker => ({ ...worker, permissions: JSON.parse(worker.permissions || '[]') })) || [], notifications: notifications?.results || [], cashShift: await activeCashShift(user), businessState: state ? { products: JSON.parse(state.products || '[]'), sales: canReadSales(user) ? JSON.parse(state.sales || '[]') : [], categories: Number(state.category_catalog_version || 0) >= 1 ? JSON.parse(state.categories || '[]') : [], receiptSettings: receiptSettings(JSON.parse(state.receipt_settings || '{}')), updatedAt: state.updated_at } : null }, user), 200, clearMismatchedSession ? { 'Set-Cookie': `${SESSION}=; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age=0` } : {});
+  return json(businessPayload({ initialized: Number(count?.count || 0) > 0, setupProtected: Boolean(SETUP_TOKEN), accessStatus, user, workers: workers?.results.map(worker => ({ ...worker, permissions: JSON.parse(worker.permissions || '[]') })) || [], notificationCounts: notifications, cashShift: await activeCashShift(user), businessState: state ? { products: JSON.parse(state.products || '[]'), sales: canReadSales(user) ? JSON.parse(state.sales || '[]') : [], categories: Number(state.category_catalog_version || 0) >= 1 ? JSON.parse(state.categories || '[]') : [], receiptSettings: receiptSettings(JSON.parse(state.receipt_settings || '{}')), updatedAt: state.updated_at } : null }, user), 200, clearMismatchedSession ? { 'Set-Cookie': `${SESSION}=; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age=0` } : {});
 }
 export async function POST(request: Request) {
   try {
@@ -934,8 +977,10 @@ export async function POST(request: Request) {
     const openingAmount = Number(data.openingAmount); if (data.openingAmount == null || data.openingAmount === '' || !Number.isSafeInteger(openingAmount) || openingAmount < 0 || openingAmount > 2147483647) return json({ error: 'Ingresa un fondo inicial válido.' }, 400);
     const existing = await activeCashShift(actor); if (existing) return json({ shift: existing, alreadyOpen: true });
     try {
-      const result = await env.DB.prepare("INSERT INTO pos_cash_shifts (business_id, status, opened_by_user_id, opened_by_name, opening_amount, cash_sales, cash_entries, cash_outs, opened_at) VALUES (?, 'open', ?, ?, ?, 0, 0, 0, ?)").bind(actor.businessId, actor.id, actor.name, openingAmount, now()).run();
-      if (actor.role === 'worker') await env.DB.prepare('INSERT INTO pos_notifications (business_id,type, severity, message, actor_name, entity_type, entity_id, details, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').bind(actor.businessId,'Apertura de caja', 'info', `${actor.name} abrió la caja principal.`, actor.name, 'turno de caja', String(result.meta.last_row_id), JSON.stringify({ fondo_inicial: cop(openingAmount) }), now()).run();
+      await env.DB.transaction(async db=>{
+      const result = await db.prepare("INSERT INTO pos_cash_shifts (business_id, status, opened_by_user_id, opened_by_name, opening_amount, cash_sales, cash_entries, cash_outs, opened_at) VALUES (?, 'open', ?, ?, ?, 0, 0, 0, ?)").bind(actor.businessId, actor.id, actor.name, openingAmount, now()).run();
+      await notificationEvent(db,actor,'info','Apertura de caja','Se abrió la caja principal.','turno de caja',String(result.meta.last_row_id),'open:'+result.meta.last_row_id).run();
+      });
       return json({ shift: await activeCashShift(actor) }, 201);
     } catch {
       const shift = await activeCashShift(actor); return shift ? json({ shift, alreadyOpen: true }) : json({ error: 'No fue posible abrir la caja.' }, 409);
@@ -1044,20 +1089,10 @@ export async function POST(request: Request) {
           const cashAmount = Number(paymentBreakdown.Efectivo || 0), cardAmount = Number(paymentBreakdown.Tarjeta || 0), transferAmount = Number(paymentBreakdown.Transferencia || 0);
           await db.prepare("UPDATE pos_cash_shifts SET cash_sales=cash_sales+?, card_sales=card_sales+?, transfer_sales=transfer_sales+?, sales_count=sales_count+1, units_sold=units_sold+?, expected_amount=CASE WHEN status='closed' THEN COALESCE(expected_amount, 0)+? ELSE expected_amount END, difference=CASE WHEN status='closed' THEN COALESCE(difference, 0)-? ELSE difference END WHERE id=?").bind(cashAmount, cardAmount, transferAmount, units, cashAmount, cashAmount, shiftId).run();
           await db.prepare('INSERT INTO pos_synced_sales (business_id, client_id, sale_number, payload, synced_at) VALUES (?, ?, ?, ?, ?) RETURNING client_id').bind(actor.businessId, clientId, saleNumber, JSON.stringify(sale), now()).run();
-          const adjustedItems = items.filter((item: any) => item.price < item.originalPrice);
-          if (adjustedItems.length) {
-            const gifts = adjustedItems.filter((item: any) => item.isGift);
-            const discountAmount = adjustedItems.reduce((sum: number, item: any) => sum + item.discount * item.qty, 0);
-            const summary = gifts.length
-              ? `${actor.name} registró ${gifts.length === 1 ? 'un obsequio' : `${gifts.length} obsequios`} en la venta ${saleNumber}.`
-              : `${actor.name} aplicó un descuento en la venta ${saleNumber}.`;
-            await db.prepare('INSERT INTO pos_notifications (business_id,type, severity, message, actor_name, entity_type, entity_id, details, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-              .bind(actor.businessId,'Descuento u obsequio', 'critical', summary, actor.name, 'venta', saleNumber, JSON.stringify({
-                venta: saleNumber,
-                descuento_total: cop(discountAmount),
-                obsequios: gifts.length,
-                productos: adjustedItems.map((item: any) => `${item.name} ×${item.qty}: ${cop(item.originalPrice)} → ${item.isGift ? 'Obsequio' : cop(item.price)} (ajuste ${cop(item.discount * item.qty)})`).join(' · ')
-              }), now()).run();
+          const originalTotal = items.reduce((sum: number,item: any) => sum + item.originalPrice * item.qty,0);
+          const discountPercent = originalTotal ? items.reduce((sum: number,item: any)=>sum+(item.originalPrice-item.price)*item.qty,0)*100/originalTotal : 0;
+          if (discountPercent > 0 && discountPercent > (await notificationSettings(db,actor.businessId)).discountPercent) {
+            await notificationEvent(db,actor,'warning','Descuento elevado',`Descuento de ${discountPercent.toFixed(1)} % en la venta.`,'venta',saleNumber,'discount:'+saleNumber).run();
           }
           synced.push({ clientId, number: saleNumber });
           applied += 1;
@@ -1065,7 +1100,6 @@ export async function POST(request: Request) {
 
         const updatedAt = now();
         await db.prepare('UPDATE pos_business_state SET products=?, sales=?, categories=?, category_catalog_version=1, updated_at=? WHERE business_id=?').bind(JSON.stringify(products), JSON.stringify(savedSales), JSON.stringify(categories), updatedAt, actor.businessId).run();
-        if (applied > 0 && incoming.some((entry: any) => entry?.offline)) await db.prepare('INSERT INTO pos_notifications (business_id,type, severity, message, actor_name, entity_type, details, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').bind(actor.businessId,'Sincronización sin conexión', 'info', `${applied} venta${applied === 1 ? '' : 's'} pendiente${applied === 1 ? '' : 's'} se sincronizaron correctamente.`, actor.name, 'ventas', JSON.stringify({ ventas_sincronizadas: applied }), now()).run();
         return { syncedSales, businessState: { products, sales: canReadSales(actor) ? savedSales : [], categories, receiptSettings: receiptSettings(JSON.parse(state?.receipt_settings || '{}')), synced, updatedAt } };
       });
       return json(businessPayload({ ok: true, ...result, cashShift: await activeCashShift(actor) }, actor));
@@ -1173,7 +1207,7 @@ export async function POST(request: Request) {
       await db.prepare('UPDATE pos_business_state SET products=?,sales=?,updated_at=? WHERE business_id=?')
         .bind(JSON.stringify(updatedProducts),JSON.stringify(sales),voidedAt,actor.businessId).run();
       await db.prepare('INSERT INTO pos_notifications (business_id,type,severity,message,actor_name,entity_type,entity_id,details,created_at) VALUES (?,?,?,?,?,?,?,?,?)')
-        .bind(actor.businessId,'Venta anulada','warning',actor.name + ' anuló la venta ' + saleNumber + '.',actor.name,'venta',saleNumber,JSON.stringify({ motivo: reason, ajuste: voidAdjustment }),voidedAt).run();
+        .bind(actor.businessId,'Venta anulada','critical',actor.name + ' anuló la venta ' + saleNumber + '.',actor.name,'venta',saleNumber,JSON.stringify({ motivo: reason, ajuste: voidAdjustment }),voidedAt).run();
       const businessState = { products: updatedProducts, sales, categories: JSON.parse(state.categories || '[]'), receiptSettings: receiptSettings(JSON.parse(state.receipt_settings || '{}')), updatedAt: voidedAt };
       return { sale, businessState };
     });
@@ -1251,6 +1285,7 @@ export async function POST(request: Request) {
       const config=await db.prepare('SELECT technician_commission_percent FROM pos_service_settings WHERE business_id=?').bind(owner.businessId).first<{technician_commission_percent:number}>();
       if(config) await db.prepare('INSERT INTO pos_service_technician_commissions (business_id,technician_id,commission_percent,updated_by_name,updated_at) VALUES (?,?,?,?,?)').bind(owner.businessId,result.meta.last_row_id,config.technician_commission_percent,owner.name,now()).run();
     }
+    await notificationEvent(db,owner,'info','Trabajador registrado','Se agregó un trabajador al equipo.','equipo',String(result.meta.last_row_id),'employee:'+result.meta.last_row_id).run();
     return result;
     });
     return json({ employee:{id:result.meta.last_row_id,name,phone:String(data.phone||'').trim(),document:String(data.document||'').trim(),position,is_technician:isTechnician?1:0,active:data.active===false?0:1} },201);
@@ -1268,10 +1303,12 @@ export async function POST(request: Request) {
     const active=data.action==='reactivate-employee';
     const stamp=now();
     const updated=await env.DB.transaction(async db=>{
-      const employee=await db.prepare('SELECT id FROM pos_employees WHERE business_id=? AND id=? FOR UPDATE').bind(owner.businessId,employeeId).first();
+      const employee=await db.prepare('SELECT active FROM pos_employees WHERE business_id=? AND id=? FOR UPDATE').bind(owner.businessId,employeeId).first<{active:number}>();
       if(!employee)return false;
+      if (Boolean(employee.active)===active) return true;
       await db.prepare('UPDATE pos_employees SET active=?,updated_at=? WHERE business_id=? AND id=?').bind(active?1:0,stamp,owner.businessId,employeeId).run();
       await db.prepare('INSERT INTO pos_admin_activity (business_id,actor_id,target_id,action,created_at) VALUES (?,?,?,?,?)').bind(owner.businessId,owner.id,employeeId,active?'reactivate-employee':'disable-employee',stamp).run();
+      if (!active) await notificationEvent(db,owner,'info','Trabajador desactivado','Se desactivó un trabajador del equipo.','equipo',String(employeeId)).run();
       return true;
     });
     return updated ? json({ok:true}) : json({error:'Trabajador no disponible en este negocio.'},404);
@@ -1448,7 +1485,6 @@ export async function POST(request: Request) {
       if(status==='Entregado'&&deliveryTechnician&&!['pending','paid'].includes(order.commission_status)){const percent=Number(deliveryTechnician.commission_percent);const base=Math.max(0,finalTotal-(deliveryTechnician.commission_mode==='net' ? 0 : deliveredPartsCost)),commission=Math.round(base*percent/100);updates.push(db.prepare("UPDATE pos_service_orders SET commission_percent=?,commission_base=?,commission_amount=?,commission_mode=?,commission_status='pending',commission_settled_at=? WHERE business_id=? AND id=?").bind(percent,base,commission,deliveryTechnician.commission_mode,changedAt,actor.businessId,id),db.prepare("INSERT INTO pos_service_order_events (business_id,order_id,event_type,note,actor_name,created_at) VALUES (?,?,'Liquidación',?,?,?)").bind(actor.businessId,id,`Comisión de ${deliveryTechnician.name}: ${cop(commission)} (${percent}% de ${cop(base)}).`,actor.name,changedAt));}
       if(status==='Entregado'&&outstanding>0){const column=paymentMethod==='Efectivo'?'repair_cash_income':paymentMethod==='Tarjeta'?'repair_card_income':'repair_transfer_income';updates.push(db.prepare('INSERT INTO pos_service_payments (business_id,order_id,shift_id,kind,payment_method,amount,actor_name,created_at) VALUES (?,?,?,?,?,?,?,?)').bind(actor.businessId,id,shift.id,'Saldo',paymentMethod,outstanding,actor.name,changedAt),db.prepare(`UPDATE pos_cash_shifts SET ${column}=${column}+? WHERE business_id=? AND id=?`).bind(outstanding,actor.businessId,shift.id),db.prepare("INSERT INTO pos_service_order_events (business_id,order_id,event_type,note,actor_name,created_at) VALUES (?,?,'Pago automático',?,?,?)").bind(actor.businessId,id,`Pago automático de ${cop(outstanding)} mediante ${paymentMethod} al entregar.`,actor.name,changedAt));}
       await db.batch(updates);
-      if (actor.role === 'worker' && ['Cancelado','Sin reparación'].includes(status)) await db.prepare('INSERT INTO pos_notifications (business_id,type,severity,message,actor_name,entity_type,entity_id,details,created_at) VALUES (?,?,?,?,?,?,?,?,?)').bind(actor.businessId,'Orden de servicio','critical',`${actor.name} cambió ${order.order_number} a ${status}.`,actor.name,'orden de servicio',order.order_number,JSON.stringify({ estado:status,motivo:note }),changedAt).run();
       return null;
     });
     if (failure) return json({ error: failure.error }, failure.status);
@@ -1491,7 +1527,6 @@ export async function POST(request: Request) {
       const shift = await db.prepare("SELECT id FROM pos_cash_shifts WHERE business_id=? AND status='open' ORDER BY id DESC LIMIT 1 FOR UPDATE").bind(actor.businessId).first<any>(); if (!shift) return { error: 'Abre la caja antes de registrar un pago.', status: 409 };
       const column = method === 'Efectivo' ? 'repair_cash_income' : method === 'Tarjeta' ? 'repair_card_income' : 'repair_transfer_income'; const createdAt = now();
       await db.batch([db.prepare('INSERT INTO pos_service_payments (business_id,order_id,shift_id,kind,payment_method,amount,actor_name,created_at,request_ref) VALUES (?,?,?,?,?,?,?,?,?)').bind(actor.businessId,id,shift.id,kind,method,amount,actor.name,createdAt,requestRef || null),db.prepare(`UPDATE pos_cash_shifts SET ${column}=${column}+? WHERE id=? AND business_id=? AND status='open'`).bind(amount,shift.id,actor.businessId),db.prepare("INSERT INTO pos_service_order_events (business_id,order_id,event_type,note,actor_name,created_at) VALUES (?,?,'Pago',?,?,?)").bind(actor.businessId,id,`${kind} por ${cop(amount)} mediante ${method}.`,actor.name,createdAt)]);
-      if (actor.role === 'worker') await db.prepare('INSERT INTO pos_notifications (business_id,type,severity,message,actor_name,entity_type,entity_id,details,created_at) VALUES (?,?,?,?,?,?,?,?,?)').bind(actor.businessId,'Pago de reparación','info',`${actor.name} registró un ${kind.toLowerCase()} en ${order.order_number}.`,actor.name,'orden de servicio',order.order_number,JSON.stringify({ tipo:kind,valor:cop(amount),medio:method }),createdAt).run();
       return null;
     });
     if (failure) return json({ error: failure.error }, failure.status);
@@ -1545,7 +1580,7 @@ export async function POST(request: Request) {
         statements.push(db.prepare("INSERT INTO pos_service_order_events (business_id,order_id,event_type,note,actor_name,created_at) VALUES (?,?,'Ajuste de comisión por devolución',?,?,?)").bind(actor.businessId,orderId,note,actor.name,createdAt));
       }
       if (shift) statements.push(db.prepare("INSERT INTO pos_cash_movements (business_id,shift_id,type,amount,reason,actor_name,created_at) VALUES (?,?,'out',?,?,?,?)").bind(actor.businessId,shift.id,cash,`Devolución orden ${order.order_number} · ${reason}`,actor.name,createdAt),db.prepare('UPDATE pos_cash_shifts SET cash_outs=cash_outs+? WHERE id=? AND business_id=?').bind(cash,shift.id,actor.businessId));
-      statements.push(db.prepare("INSERT INTO pos_notifications (business_id,type,severity,message,actor_name,entity_type,entity_id,details,created_at) VALUES (?,?,?,?,?,?,?,?,?)").bind(actor.businessId,'Devolución registrada','warning',`${actor.name} registró una devolución de ${cop(amount)} en la orden ${order.order_number}.`,actor.name,'devolución de reparación',order.order_number,JSON.stringify({ motivo: reason, medio: method, valor: cop(amount), orden: order.order_number }),createdAt));
+      statements.push(notificationEvent(db,actor,'critical','Devolución de reparación','Se registró una devolución de '+cop(amount)+'.','devolución',String(insert.id),'return:'+insert.id));
       await db.batch(statements);
       return { record: { id: insert?.id, return_type: 'service_refund', source_number: order.order_number, amount, payment_method: method, payment_breakdown: JSON.stringify(breakdown), reason, actor_name: actor.name, created_at: createdAt }, shift: shift?.id || null };
     });
@@ -1600,7 +1635,7 @@ export async function POST(request: Request) {
       }
       await db.prepare('UPDATE pos_business_state SET products=?,updated_at=? WHERE business_id=?').bind(JSON.stringify(updatedProducts),createdAt,actor.businessId).run();
       if (shift) await db.batch([db.prepare("INSERT INTO pos_cash_movements (business_id,shift_id,type,amount,reason,actor_name,created_at) VALUES (?,?,'out',?,?,?,?)").bind(actor.businessId,shift.id,cash,`Devolución venta ${number} · ${reason}`,actor.name,createdAt),db.prepare('UPDATE pos_cash_shifts SET cash_outs=cash_outs+? WHERE id=? AND business_id=?').bind(cash,shift.id,actor.businessId)]);
-      await db.prepare("INSERT INTO pos_notifications (business_id,type,severity,message,actor_name,entity_type,entity_id,details,created_at) VALUES (?,?,?,?,?,?,?,?,?)").bind(actor.businessId,'Devolución registrada','warning',`${actor.name} registró una devolución de ${cop(amount)} en la venta ${number}.`,actor.name,'devolución de mercancía',number,JSON.stringify({ motivo: reason, medio: method, valor: cop(amount), venta: number }),createdAt).run();
+      await notificationEvent(db,actor,'critical','Devolución de mercancía','Se registró una devolución de '+cop(amount)+'.','devolución',String(insert.id),'return:'+insert.id).run();
       return { record: { id: insert?.id, return_type: 'sale_return', source_number: number, amount, payment_method: method, payment_breakdown: JSON.stringify(breakdown), reason, restock: restock ? 1 : 0, items, actor_name: actor.name, created_at: createdAt }, businessState: { products: updatedProducts, sales: canReadSales(actor) ? sales : [], categories: JSON.parse(state?.categories || '[]'), receiptSettings: receiptSettings(JSON.parse(state?.receipt_settings || '{}')), updatedAt: createdAt } };
     });
     if ('error' in result) return json({ error: result.error }, result.status);
@@ -1730,6 +1765,7 @@ export async function POST(request: Request) {
         const changes = archive ? { archivedAt: reactivate ? null : updatedAt } : { stock: after };
         products = products.map((item: any) => String(item.id) === productId ? { ...item, ...changes } : item);
         await db.prepare('INSERT INTO pos_inventory_adjustments (business_id,request_id,product_id,product_name,kind,before_stock,after_stock,reason,actor_name,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)').bind(actor.businessId,requestId,productId,product.name,archive ? (reactivate ? 'Reactivación' : 'Archivado') : 'Ajuste',before,after,detail,actor.name,updatedAt).run();
+        if (!archive) await notificationEvent(db,actor,'critical','Ajuste manual de existencias','Se ajustaron las existencias del producto.','producto',productId,'adjust:'+requestId).run();
         await db.prepare('UPDATE pos_business_state SET products=?,updated_at=? WHERE business_id=?').bind(JSON.stringify(products),updatedAt,actor.businessId).run();
       }
       return { products, sales: canReadSales(actor) ? JSON.parse(state.sales || '[]') : [], categories: JSON.parse(state.categories || '[]'), receiptSettings: receiptSettings(JSON.parse(state.receipt_settings || '{}')), updatedAt };
@@ -1854,6 +1890,7 @@ export async function POST(request: Request) {
         for (const unit of unitRows) await db.prepare('INSERT INTO pos_inventory_units (business_id,product_id,identifier,secondary_identifier,unit_cost,supplier,received_at) VALUES (?,?,?,?,?,?,?)').bind(actor.businessId,unit.productId,unit.identifiers[0],unit.identifiers[1] ?? null,unit.cost,supplier,updatedAt).run();
         const managedSupplier = supplier ? await db.prepare('SELECT id FROM pos_inventory_suppliers WHERE business_id=? AND name_key=? AND archived=false').bind(actor.businessId,supplier.toLocaleLowerCase('es')).first<any>() : null;
         await db.prepare('INSERT INTO pos_inventory_receipts (business_id,request_id,supplier,supplier_id,reference,notes,actor_id,actor_name,items,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)').bind(actor.businessId,requestId,supplier,managedSupplier?.id ?? null,reference,notes,actor.id,actor.name,JSON.stringify(movements),updatedAt).run();
+        await notificationEvent(db,actor,'info','Recepción de mercancía','Se registró una entrada de mercancía.','recepción',requestId,'receipt:'+requestId).run();
         await db.prepare('UPDATE pos_business_state SET products=?,updated_at=? WHERE business_id=?').bind(JSON.stringify(products),updatedAt,actor.businessId).run();
       }
       return { products, sales: canReadSales(actor) ? JSON.parse(state.sales || '[]') : [], categories: JSON.parse(state.categories || '[]'), receiptSettings: receiptSettings(JSON.parse(state.receipt_settings || '{}')), updatedAt };
@@ -1937,6 +1974,13 @@ export async function POST(request: Request) {
       }
       await db.prepare("INSERT INTO pos_business_state (id,business_id,products,sales,categories,receipt_settings,category_catalog_version,updated_at) VALUES (?,?,?,'[]',?,?,1,?) ON CONFLICT (id) DO UPDATE SET products=EXCLUDED.products,categories=EXCLUDED.categories,receipt_settings=EXCLUDED.receipt_settings,category_catalog_version=1,updated_at=EXCLUDED.updated_at")
         .bind(actor.businessId,actor.businessId,JSON.stringify(products),JSON.stringify(categories),JSON.stringify(savedReceiptSettings),updatedAt).run();
+      const previousById = new Map<string,any>(savedProducts.map((product:any)=>[String(product.id),product]));
+      for (const product of products) {
+        const previous = previousById.get(String(product.id));
+        if (previous && (Number(previous.price)!==Number(product.price) || Number(previous.cost||0)!==Number(product.cost||0))) {
+          await notificationEvent(db,actor,'info','Precio o costo actualizado','Se actualizaron los valores del producto.','producto',String(product.id)).run();
+        }
+      }
       return { updatedAt, businessState: { products,categories,sales:initialProductId && canReadSales(actor)?JSON.parse(savedState?.sales || '[]'):[],receiptSettings:savedReceiptSettings,updatedAt } };
     });
     if ('error' in result) return json({ error: result.error }, result.status);
@@ -1973,7 +2017,7 @@ export async function POST(request: Request) {
       const detail = reason || category;
       const movement = await db.prepare('INSERT INTO pos_cash_movements (business_id,shift_id,type,amount,reason,actor_name,created_at,category,request_id,reversal_of) VALUES (?,?,?,?,?,?,?,?,?,?)').bind(actor.businessId,shift.id,type,amount,detail,actor.name,createdAt,reversal ? 'Reversión' : category,requestId,original?.id ?? null).run();
       await db.prepare(`UPDATE pos_cash_shifts SET ${column}=${column}+? WHERE business_id=? AND id=?`).bind(amount,actor.businessId,shift.id).run();
-      if (actor.role === 'worker' || reversal) await db.prepare('INSERT INTO pos_notifications (business_id,type,severity,message,actor_name,entity_type,entity_id,details,created_at) VALUES (?,?,?,?,?,?,?,?,?)').bind(actor.businessId,'Movimiento de caja','info',`${actor.name} registró un movimiento de caja.`,actor.name,'movimiento de caja',String(movement.meta.last_row_id),JSON.stringify({ tipo: type, monto: cop(amount), motivo: detail, original: original?.id }),createdAt).run();
+      if (reversal) await notificationEvent(db,actor,'critical','Reversión de caja','Se revirtió un movimiento de caja.','movimiento de caja',String(movement.meta.last_row_id)).run();
       return null;
     });
     if (result) return json({ error: result.error }, result.status);
@@ -1995,7 +2039,7 @@ export async function POST(request: Request) {
       if ((!visible || difference !== 0) && !observation) return { status: 400, error: 'Ingresa una observación para cerrar el turno.' } as const;
       const movements = visible ? await db.prepare('SELECT id,type,amount,reason,actor_name,created_at,category,reversal_of FROM pos_cash_movements WHERE shift_id=? ORDER BY created_at,id').bind(shift.id).all<any>() : null;
       await db.prepare("UPDATE pos_cash_shifts SET status='closed',closed_by_user_id=?,closed_by_name=?,counted_amount=?,expected_amount=?,difference=?,closed_at=?,close_observation=? WHERE business_id=? AND id=?").bind(actor.id,actor.name,countedAmount,expected,difference,closedAt,observation,actor.businessId,shift.id).run();
-      await db.prepare('INSERT INTO pos_notifications (business_id,type,severity,message,actor_name,entity_type,entity_id,details,created_at) VALUES (?,?,?,?,?,?,?,?,?)').bind(actor.businessId,'Cierre de caja',difference === 0 ? 'info' : 'critical',`${actor.name} cerró el turno.`,actor.name,'turno de caja',String(shift.id),JSON.stringify({ efectivo_contado: cop(countedAmount), efectivo_esperado: cop(expected), diferencia: cop(difference), observacion: observation }),closedAt).run();
+      await notificationEvent(db,actor,difference<0?'critical':difference>0?'warning':'info',difference<0?'Faltante en caja':difference>0?'Sobrante en caja':'Cierre de caja',difference===0?'Se cerró el turno sin diferencias.':('Diferencia registrada: '+cop(difference)),'turno de caja',String(shift.id),'close:'+shift.id).run();
       return {
         summary: visible ? { actual: countedAmount, expected, diff: difference } : { recorded: true },
         receipt: visible ? { ...shift, counted_amount: countedAmount, expected_amount: expected, difference, closed_at: closedAt, closed_by_name: actor.name, close_observation: observation, movements: cashMovementVisibility(movements?.results || [],actor) } : null,
@@ -2011,17 +2055,20 @@ export async function POST(request: Request) {
     if (permissions.includes(accessVersion) && permissions.some(right=>missingPermissionParent(right,permissions))) return json({error:'Activa el permiso del módulo antes de conceder una operación.'},400);
 
     if (!data.name?.trim() || !data.username?.trim() || typeof data.password !== 'string' || data.password.length < 12 || data.password.length > 128) return json({ error: 'Completa los datos y usa una contraseña de 12 a 128 caracteres.' }, 400);
-    try { const result = await env.DB.prepare('INSERT INTO pos_users (business_id,name, username, password_hash, role, permissions, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(owner.businessId,data.name.trim(), data.username.trim().toLowerCase(), await hashPassword(data.password), 'worker', JSON.stringify(permissions), now()).run(); return json({ worker: { id: result.meta.last_row_id, name: data.name.trim(), username: data.username.trim(), role: 'worker', permissions: permissions } }, 201); } catch { return json({ error: 'Ese nombre de usuario ya existe.' }, 409); }
+    try { const result = await env.DB.transaction(async db=>{ const inserted = await db.prepare('INSERT INTO pos_users (business_id,name, username, password_hash, role, permissions, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(owner.businessId,data.name.trim(), data.username.trim().toLowerCase(), await hashPassword(data.password), 'worker', JSON.stringify(permissions), now()).run(); await notificationEvent(db,owner,'info','Trabajador creado','Se creó una cuenta de acceso.','trabajador',String(inserted.meta.last_row_id),'worker:'+inserted.meta.last_row_id).run(); return inserted; }); return json({ worker: { id: result.meta.last_row_id, name: data.name.trim(), username: data.username.trim(), role: 'worker', permissions: permissions } }, 201); } catch { return json({ error: 'Ese nombre de usuario ya existe.' }, 409); }
   }
   if (data.action === 'update-worker') {
     const owner = await current(request); if (!owner || owner.role !== 'owner') return json({ error: 'Solo el propietario puede cambiar permisos.' }, 403);
     const permissions:string[] = Array.isArray(data.permissions) ? [...new Set<string>(data.permissions.filter((item:unknown)=>typeof item==='string'))] : defaultPermissions;
     if (permissions.includes(accessVersion) && permissions.some(right=>missingPermissionParent(right,permissions))) return json({error:'Activa el permiso del módulo antes de conceder una operación.'},400);
 
-    const existing = await env.DB.prepare("SELECT id FROM pos_users WHERE business_id=? AND id=? AND role='worker'").bind(owner.businessId,Number(data.workerId)).first(); if (!existing) return json({ error: 'No encontramos ese trabajador.' }, 404);
+    const existing = await env.DB.prepare("SELECT id,permissions FROM pos_users WHERE business_id=? AND id=? AND role='worker'").bind(owner.businessId,Number(data.workerId)).first<{id:number;permissions:string}>(); if (!existing) return json({ error: 'No encontramos ese trabajador.' }, 404);
     if (!data.name?.trim() || !data.username?.trim()) return json({ error: 'Nombre y usuario son obligatorios.' }, 400);
     const passwordPart = data.password ? ', password_hash=?' : ''; const bindings: any[] = [data.name.trim(), data.username.trim().toLowerCase(), JSON.stringify(permissions)]; if (data.password) { if (typeof data.password!=='string' || data.password.length<12 || data.password.length>128) return json({ error: 'La contraseña debe tener entre 12 y 128 caracteres.' }, 400); bindings.push(await hashPassword(data.password)); } bindings.push(Number(data.workerId));
-    bindings.push(owner.businessId); try { await env.DB.batch([env.DB.prepare(`UPDATE pos_users SET name=?, username=?, permissions=?${passwordPart} WHERE id=? AND business_id=? AND role='worker'`).bind(...bindings),env.DB.prepare('DELETE FROM pos_sessions WHERE business_id=? AND user_id=?').bind(owner.businessId,Number(data.workerId)),env.DB.prepare('INSERT INTO pos_admin_activity (business_id,actor_id,target_id,action,created_at) VALUES (?,?,?,?,?)').bind(owner.businessId,owner.id,Number(data.workerId),'update-worker-access',now())]); } catch { return json({ error: 'Ese usuario ya existe.' }, 409); }
+    bindings.push(owner.businessId); try { await env.DB.transaction(async db=>{
+      const previous = await db.prepare("SELECT permissions FROM pos_users WHERE business_id=? AND id=? AND role='worker' FOR UPDATE").bind(owner.businessId,Number(data.workerId)).first<{permissions:string}>();
+      if(!previous)throw Error('Cuenta no disponible.');
+      await db.batch([db.prepare(`UPDATE pos_users SET name=?, username=?, permissions=?${passwordPart} WHERE id=? AND business_id=? AND role='worker'`).bind(...bindings),db.prepare('DELETE FROM pos_sessions WHERE business_id=? AND user_id=?').bind(owner.businessId,Number(data.workerId)),db.prepare('INSERT INTO pos_admin_activity (business_id,actor_id,target_id,action,created_at) VALUES (?,?,?,?,?)').bind(owner.businessId,owner.id,Number(data.workerId),'update-worker-access',now()), ...(JSON.stringify([...JSON.parse(previous.permissions || '[]')].sort())===JSON.stringify([...permissions].sort())?[]:[notificationEvent(db,owner,'critical','Permisos de trabajador modificados','Se actualizaron los permisos de una cuenta de acceso.','trabajador',String(data.workerId))])]); }); } catch { return json({ error: 'Ese usuario ya existe.' }, 409); }
     return json({ ok: true });
   }
   if (data.action === 'protect-legacy-device-keys') {
@@ -2062,6 +2109,7 @@ export async function POST(request: Request) {
           env.DB.prepare("UPDATE pos_users SET password_hash=? WHERE id=? AND business_id=? AND role='owner'").bind(await hashPassword(data.newPassword),owner.id,owner.businessId),
           env.DB.prepare('DELETE FROM pos_sessions WHERE business_id=? AND user_id=? AND id<>?').bind(owner.businessId,owner.id,cookie(request)),
           env.DB.prepare('INSERT INTO pos_admin_activity (business_id,actor_id,target_id,action,created_at) VALUES (?,?,?,?,?)').bind(owner.businessId,owner.id,owner.id,'change-owner-password',now()),
+          notificationEvent(env.DB,owner,'critical','Contraseña del propietario actualizada','Se cambió la contraseña de la cuenta propietaria.','cuenta',String(owner.id)),
         ]);
         return json({ok:true});
       }
@@ -2077,7 +2125,7 @@ export async function POST(request: Request) {
     const stamp=now();
     try {
       const applied=await env.DB.transaction(async db=>{
-        const worker=await db.prepare("SELECT id FROM pos_users WHERE business_id=? AND id=? AND role='worker' FOR UPDATE").bind(actor.businessId,target).first();
+        const worker=await db.prepare("SELECT id,disabled_at FROM pos_users WHERE business_id=? AND id=? AND role='worker' FOR UPDATE").bind(actor.businessId,target).first<{id:number;disabled_at:string|null}>();
         if (!worker) return false;
         if (data.action==='link-worker') {
           const employeeId=data.employeeId == null ? null : Number(data.employeeId);
@@ -2088,6 +2136,7 @@ export async function POST(request: Request) {
           await db.prepare('DELETE FROM pos_sessions WHERE business_id=? AND user_id=?').bind(actor.businessId,target).run();
         }
         await db.prepare('INSERT INTO pos_admin_activity (business_id,actor_id,target_id,action,created_at) VALUES (?,?,?,?,?)').bind(actor.businessId,actor.id,target,data.action==='delete-worker'?'disable-worker':data.action,stamp).run();
+        if (data.action==='delete-worker' && !worker.disabled_at) await notificationEvent(db,actor,'info','Trabajador desactivado','Se desactivó una cuenta de acceso.','trabajador',String(target)).run();
         return true;
       });
       return applied ? json({ok:true,disabledAt:data.action==='delete-worker'?stamp:null}) : json({error:'Cuenta o trabajador no disponible en este negocio.'},404);
@@ -2095,25 +2144,28 @@ export async function POST(request: Request) {
       return json({error:'No se pudo completar la operación. Verifica que el trabajador no esté vinculado a otra cuenta.'},409);
     }
   }
-  if (data.action === 'notify-owner') {
-    const actor = await current(request); if (!actor) return json({ error: 'Sesión requerida.' }, 401);
-    await env.DB.prepare('INSERT INTO pos_notifications (business_id,type, severity, message, actor_name, entity_type, entity_id, details, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').bind(actor.businessId,String(data.type || 'Actividad'), String(data.severity || 'info'), String(data.message || ''), actor.name, data.entityType ? String(data.entityType) : null, data.entityId ? String(data.entityId) : null, JSON.stringify(data.details || {}), now()).run();
-    return json({ ok: true });
-  }
-  if (data.action === 'mark-notifications-read') {
-    const owner = await current(request); if (!owner || owner.role !== 'owner') return json({ error: 'Solo el propietario puede gestionar las notificaciones.' }, 403);
-    const ids = Array.isArray(data.ids) ? data.ids.map(Number).filter(Number.isFinite) : [];
-    if (ids.length) {
-      const marks = ids.map(() => '?').join(',');
-      await env.DB.prepare(`UPDATE pos_notifications SET read_at=? WHERE business_id=? AND id IN (${marks})`).bind(now(), owner.businessId, ...ids).run();
-    } else await env.DB.prepare('UPDATE pos_notifications SET read_at=? WHERE business_id=? AND read_at IS NULL').bind(now(), owner.businessId).run();
-    return json({ ok: true });
-  }
-  if (data.action === 'delete-notification') {
-    const owner = await current(request); if (!owner || owner.role !== 'owner') return json({ error: 'Solo el propietario puede eliminar notificaciones.' }, 403);
-    const id = Number(data.id); if (!Number.isInteger(id) || id < 1) return json({ error: 'Notificación no válida.' }, 400);
-    await env.DB.prepare('DELETE FROM pos_notifications WHERE business_id=? AND id=?').bind(owner.businessId,id).run();
-    return json({ ok: true });
+  if (['save-notification-preferences','mark-notifications-read','archive-notification','delete-notification'].includes(data.action)) {
+    const owner = await current(request);
+    if (owner?.role !== 'owner') return json({error:'Solo el propietario puede gestionar las notificaciones.'},403);
+    if (data.action === 'save-notification-preferences') {
+      const preferences = notificationPreferences(data.preferences);
+      if (Object.keys(preferences).some(key => preferences[key as keyof typeof preferences] !== data.preferences?.[key])) return json({error:'Configura un porcentaje de 0 a 100 y un plazo de 1 a 365 días.'},400);
+      await env.DB.prepare('UPDATE pos_businesses SET notification_preferences=? WHERE id=?').bind(JSON.stringify(preferences),owner.businessId).run();
+      return json({preferences});
+    }
+    if (data.action === 'mark-notifications-read') {
+      if (data.ids === undefined) await env.DB.prepare('UPDATE pos_notifications SET read_at=? WHERE business_id=? AND archived_at IS NULL AND read_at IS NULL').bind(now(),owner.businessId).run();
+      else {
+        const ids = Array.isArray(data.ids) ? data.ids.map(Number).filter(id=>Number.isSafeInteger(id)&&id>0).slice(0,100) : [];
+        if (!ids.length) return json({error:'Selecciona notificaciones válidas.'},400);
+        await env.DB.prepare(`UPDATE pos_notifications SET read_at=? WHERE business_id=? AND archived_at IS NULL AND read_at IS NULL AND id IN (${ids.map(()=>'?').join(',')})`).bind(now(),owner.businessId,...ids).run();
+      }
+    } else {
+      const id = Number(data.id);
+      if (!Number.isSafeInteger(id)||id<1) return json({error:'Notificación no válida.'},400);
+      await env.DB.prepare('UPDATE pos_notifications SET archived_at=? WHERE business_id=? AND id=? AND archived_at IS NULL').bind(now(),owner.businessId,id).run();
+    }
+    return json({counts:await notificationCounts(owner.businessId)});
   }
   if (data.action === 'logout') { const id = cookie(request); if (id) await env.DB.prepare('DELETE FROM pos_sessions WHERE id=?').bind(id).run(); return json({ ok: true }, 200, { 'Set-Cookie': `${SESSION}=; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age=0` }); }
   return json({ error: 'Acción no válida.' }, 400);

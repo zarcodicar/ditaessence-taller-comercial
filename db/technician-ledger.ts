@@ -1,3 +1,4 @@
+import { notificationEvent } from './notifications';
 // A liquidation reviews the selected work and records the technician payment atomically.
 export async function ensureLedger(db:any) {
   await db.prepare(`CREATE TABLE IF NOT EXISTS pos_technician_settlements (
@@ -114,6 +115,7 @@ export async function paySettlements(db:any, data:any, actor:any) {
       await tx.prepare("UPDATE pos_cash_shifts SET cash_outs=cash_outs+? WHERE id=? AND business_id=?").bind(total,shift.id,businessId).run();
       await tx.prepare("INSERT INTO pos_cash_movements (business_id,shift_id,type,amount,reason,actor_name,created_at) VALUES (?,?,'out',?,?,?,?) RETURNING id").bind(businessId,shift.id,total,`Pago a ${rows.results[0].technician_name} · Liquidaciones ${selected.join(', ')}`,actor.name,at).run();
     }
+    for (const settlement of rows.results) await notificationEvent(tx,actor,'info','Pago a técnico','Se pagó una liquidación de técnico.','liquidación',String(settlement.id),'technician-payment:'+settlement.id).run();
     return {total};
   });
 }

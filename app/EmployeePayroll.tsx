@@ -84,18 +84,20 @@ function CommissionExample({mode}: {mode:string}) {
 }
 
 type Props = {
+  initialSettlementId?:string;
   onNotice: (message: string) => void;
   onCashShift: (shift: any) => void;
   receiptSettings: ReceiptSettings;
 };
 
 export function EmployeePayroll({
+  initialSettlementId,
   onNotice,
   onCashShift,
   receiptSettings,
 }: Props) {
   const [from, setFrom] = useState(
-    serviceDayOffset(0).slice(0,7)+'-01',
+    initialSettlementId?'':serviceDayOffset(0).slice(0,7)+'-01',
   );
   const [to, setTo] = useState(serviceDayOffset(0));
   const timeZone = SERVICE_TIME_ZONE;
@@ -107,7 +109,7 @@ export function EmployeePayroll({
   });
   const [calendarGeneration,setCalendarGeneration]=useState(0);
   const closeCalendars=()=>setCalendarGeneration(value=>value+1);
-  const [tab,setTab]=useState<'pending'|'history'|'settings'>('pending');
+  const [tab,setTab]=useState<'pending'|'history'|'settings'>(initialSettlementId?'history':'pending');
   const [search,setSearch]=useState('');
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
@@ -251,6 +253,14 @@ export function EmployeePayroll({
     setConfirmPayment('');
     setAddOpen(true);
   }
+
+
+  const pendingSettlement = useRef(initialSettlementId);
+  useEffect(()=>{
+    if(!pendingSettlement.current)return;
+    const settlement=data.settlements.find((item:any)=>String(item.id)===pendingSettlement.current);
+    if(settlement){pendingSettlement.current=undefined;showReceipt(settlement);}
+  },[data]);
 
   function itemsForSettlement(settlementId: number, source = data) {
     return source.items.filter(

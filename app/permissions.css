@@ -60,3 +60,29 @@
 .settings-view .settings-receipt-layout button.settings-secondary[data-slot="button"]:hover {
   background:#374151!important;
 }
+
+.notification-center {max-width:76rem}
+.notification-actions,.notification-indicators,.notification-toolbar {display:flex;align-items:center;flex-wrap:wrap;gap:.55rem}
+.notification-indicators {margin:1rem 0}
+.notification-indicators span {display:flex;align-items:center;gap:.45rem;border:1px solid #384457;border-radius:.65rem;background:#171e29;padding:.45rem .65rem;color:#dbe4ef}
+.notification-indicators svg,.notification-actions svg {width:1rem;height:1rem}
+.notification-toolbar {justify-content:space-between;margin:.6rem 0}
+.notification-toolbar .notification-filters {flex-wrap:wrap;margin:0}
+.notification-toolbar label {color:#c4cfdd}
+.notification-toolbar input {margin-left:.35rem;border:1px solid #465163;border-radius:.55rem;background:#141c27;color:#eef4ff;color-scheme:dark;padding:.4rem}
+.notification-record {display:grid;grid-template-columns:auto minmax(0,1fr);gap:.45rem .7rem;padding:.85rem;border-bottom:1px solid #303846;color:#b8c5d6;font-size:.85rem}
+.notification-record:last-child {border-bottom:0}
+.notification-record.unread {background:#1a2534}
+.notification-record h3 {color:#f1f5f9;font-size:1rem;font-weight:750}
+.notification-record h3 small {font-size:.74rem;color:#bdc9d8;font-weight:650}
+.notification-record.critical h3 small,.notification-feedback {color:#fda4af}
+.notification-record.warning h3 small {color:#fcd34d}
+.notification-record .notification-actions {grid-column:2}
+.notification-record .notification-actions button {padding:.35rem .55rem;font-size:.76rem}
+.notification-actions button:disabled {opacity:.55}
+.notification-pages {justify-content:flex-end;margin-top:.8rem}
+.notification-preferences fieldset {min-width:0}
+.notification-preferences input[type=number] {width:5rem}
+@media(max-width:600px) {
+  .notification-record .notification-actions {grid-column:1 / -1}
+}

@@ -99,6 +99,7 @@ async function api(body: any) {
 import { ServiceInventoryParts } from './ServiceInventoryParts';
 
 export function ServiceOrders({
+  initialSearch,
   storageScope,
   canCreate=true, canProcess=true, canChangeStatus=true, canTakePayment=true,
   receiptSettings,
@@ -109,6 +110,7 @@ export function ServiceOrders({
   canManageStockParts = false,
   onInventoryChanged,
 }: {
+  initialSearch?: string;
   storageScope: string;
   canCreate?:boolean; canProcess?:boolean; canChangeStatus?:boolean; canTakePayment?:boolean;
   receiptSettings: ReceiptSettings;
@@ -126,11 +128,12 @@ export function ServiceOrders({
     customer_phone:order.customer_phone, device_type:order.device_type, device_brand:order.device_brand,
     device_model:order.device_model, status:order.status, created_at:order.created_at,
   })));
+  const pendingReference = useRef(initialSearch);
   const [stockPartsOpen, setStockPartsOpen] = useState(false);
   const [orders, setOrders] = useState<any[]>(() =>
       typeof window === 'undefined' ? [] : local(cacheKey, []),
     ),
-    [search, setSearch] = useState(''),
+    [search, setSearch] = useState(initialSearch || ''),
     [status, setStatus] = useState(''),
     [date, setDate] = useState(''),
     [listMode, setListMode] = useState<'all' | 'workshop' | 'ready' | 'history' | 'agenda'>(
@@ -168,7 +171,9 @@ export function ServiceOrders({
       if (!response.ok) throw new Error(data.error);
       setOrders(data.orders || []);
       cacheOrders(data.orders || []);
-      if (selected)
+      const referenced=(data.orders || []).find((item:any)=>pendingReference.current && item.order_number===pendingReference.current);
+      if (referenced){pendingReference.current=undefined;setSelected(referenced);}
+      else if (selected)
         setSelected(
           (data.orders || []).find((item: any) => item.id === selected.id) ||
             null,

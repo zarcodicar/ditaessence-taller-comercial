@@ -37,11 +37,17 @@ function ReturnDetail({ item, onClose, onPrint, onCompensate }: any) {
   return <div className="returns-receipt-backdrop"><section className="returns-detail-modal"><header><div><span>DEVOLUCIÓN REGISTRADA</span><h3>{item.compensates_id ? 'Compensación #' + item.id + ' de devolución #' + item.compensates_id : item.return_type === 'service_refund' ? 'Devolución de reparación' : 'Devolución de mercancía'} · {item.source_number}</h3><p>Consulta completa del movimiento, conservado sin borrar el pago original.</p></div><div><Button variant="outline" onClick={onClose}>Cerrar</Button><Button variant="outline" onClick={onPrint}>Reimprimir</Button>{onCompensate && <Button variant="outline" onClick={onCompensate}>Compensar</Button>}</div></header><div className="returns-detail-grid"><p><span>Fecha y hora</span><b>{dateTime(item.created_at)}</b></p><p><span>Responsable</span><b>{item.actor_name}</b></p><p><span>Medio</span><b>{refundMethodLabel(item)}</b></p><p><span>Tipo</span><b>{item.return_type === 'service_refund' ? 'Reparación' : 'Mercancía'}</b></p><p><span>Referencia</span><b>{item.source_number}</b></p><p><span>Movimiento de caja</span><b>{item.shift_id ? `Caja #${item.shift_id}` : 'Sin movimiento de efectivo'}</b></p></div><div className="returns-detail-reason"><span>Motivo informado</span><p>{item.reason}</p></div>{items.length > 0 && <div className="returns-detail-items"><b>Productos devueltos</b>{items.map((line: any) => <p key={line.id}><span>{line.name} × {line.qty}</span><strong>{money.format(Number(line.price || 0) * Number(line.qty || 0))}</strong></p>)}</div>}<div className="returns-detail-total"><span>Valor devuelto</span><b>{money.format(Number(item.amount))}</b></div></section></div>;
 }
 
-export function ReturnsAdjustments({ receiptSettings, onNotice, onCashShift, onBusinessState, canRegister, isOwner }: any) {
+export function ReturnsAdjustments({ initialReturnId, receiptSettings, onNotice, onCashShift, onBusinessState, canRegister, isOwner }: any) {
   const [returnUnits, setReturnUnits] = useState<Record<string, string[]>>({});
-  const [tab, setTab] = useState<'repair' | 'sale' | 'history'>('repair');
+  const [tab, setTab] = useState<'repair' | 'sale' | 'history'>(initialReturnId?'history':'repair');
   const [data, setData] = useState<any>({ serviceOrders: [], sales: [], returns: [] });
   const [query, setQuery] = useState(''); const [repair, setRepair] = useState<any>(null); const [sale, setSale] = useState<any>(null); const [reason, setReason] = useState(''); const [amount, setAmount] = useState(''); const [method, setMethod] = useState('Efectivo'); const [split, setSplit] = useState<Record<string,string>>({}); const [methodReason,setMethodReason] = useState(''); const inFlight = useRef(false); const request = useRef<{key:string;id:string} | null>(null); const [destinations, setDestinations] = useState<Record<string,string>>({}); const [quantities, setQuantities] = useState<Record<string, number>>({}); const [busy, setBusy] = useState(false); const [receipt, setReceipt] = useState<any>(null); const [formError, setFormError] = useState(''); const [detail, setDetail] = useState<any>(null);
+  const pendingReference = useRef(initialReturnId);
+  useEffect(()=>{
+    if (!pendingReference.current) return;
+    const record=data.returns.find((item:any)=>String(item.id)===pendingReference.current);
+    if (record){pendingReference.current=undefined;setDetail(record);}
+  },[data.returns]);
   const load = async () => { const response = await fetch('/api/auth?resource=returns-dashboard', { cache: 'no-store' }); const result = await response.json(); if (!response.ok) throw new Error(result.error || 'No se pudo cargar el módulo.'); setData(result); };
   useEffect(() => { void load().catch((error: any) => onNotice(error.message)); }, []);
   const [correction,setCorrection] = useState<{item:any;reason:string;confirmed:boolean} | null>(null);
