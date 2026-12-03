@@ -100,6 +100,7 @@ import { ServiceInventoryParts } from './ServiceInventoryParts';
 
 export function ServiceOrders({
   storageScope,
+  canCreate=true, canProcess=true, canChangeStatus=true, canTakePayment=true,
   receiptSettings,
   onNotice,
   onCashShift,
@@ -109,6 +110,7 @@ export function ServiceOrders({
   onInventoryChanged,
 }: {
   storageScope: string;
+  canCreate?:boolean; canProcess?:boolean; canChangeStatus?:boolean; canTakePayment?:boolean;
   receiptSettings: ReceiptSettings;
   onNotice: (text: string) => void;
   onCashShift: (shift: any) => void;
@@ -525,7 +527,7 @@ export function ServiceOrders({
             cada cambio.
           </p>
         </div>
-        <Button className="service-main-action" onClick={openCreate}><Plus /> Nueva orden</Button>
+        <Button className="service-main-action" disabled={!canCreate} onClick={openCreate}><Plus /> Nueva orden</Button>
       </header>
       <div className="service-metrics">
         <article>
@@ -679,6 +681,7 @@ export function ServiceOrders({
       )}
       {creating && (
         <ServiceForm
+          canTakePayment={canTakePayment}
           form={form}
           setForm={setForm}
           orders={orders}
@@ -727,9 +730,9 @@ export function ServiceOrders({
           onRescheduled={() => void load()}
           receiptSettings={receiptSettings}
           close={() => { setSelected(null); setStockPartsOpen(false); }}
-          requestStatus={setStatusModal}
-          openPayment={() => setPaymentModal(true)}
-          openProcess={() => setProcessModal(true)}
+          requestStatus={canChangeStatus ? setStatusModal : undefined}
+          openPayment={canTakePayment ? ()=>setPaymentModal(true) : undefined}
+          openProcess={canProcess ? ()=>setProcessModal(true) : undefined}
           openStockParts={canManageStockParts ? () => setStockPartsOpen(true) : undefined}
           busy={busy}
           isOwner={isOwner}
@@ -1216,7 +1219,7 @@ function IntakeCustomerSearch({ select }: { select: (customer: IntakeCustomer) =
   </div>;
 }
 
-function ServiceForm({ form, setForm, orders, close, save, busy, formError, clearFormError }: any) {
+function ServiceForm({ canTakePayment=true, form, setForm, orders, close, save, busy, formError, clearFormError }: any) {
   const brands = useMemo(() => rememberedDeviceValues(orders, 'device_brand'), [orders]);
   const models = useMemo(() => rememberedDeviceValues(orders, 'device_model'), [orders]);
   const [showKey, setShowKey] = useState(false);
@@ -1291,8 +1294,8 @@ function ServiceForm({ form, setForm, orders, close, save, busy, formError, clea
           <section className="intake-block">
             <h4><Banknote /> Valores y recepción</h4>
             {moneyField('estimatedTotal','Valor estimado', 'Por cotizar')}
-            {moneyField('initialPayment','Abono inicial', 'Opcional')}
-            {Number(form.initialPayment) > 0 && <label>Medio de pago<select value={form.initialPaymentMethod || 'Efectivo'} onChange={event => update({initialPaymentMethod: event.target.value})}>
+            {canTakePayment && moneyField('initialPayment','Abono inicial', 'Opcional')}
+            {canTakePayment && Number(form.initialPayment) > 0 && <label>Medio de pago<select value={form.initialPaymentMethod || 'Efectivo'} onChange={event => update({initialPaymentMethod: event.target.value})}>
               <option>Efectivo</option><option>Tarjeta</option><option>Transferencia</option>
             </select></label>}
             <p className="intake-balance service-wide" aria-live="polite"><span>{quoted ? 'Saldo pendiente estimado' : 'Estado de la cotización'}</span><b>{quoted ? money.format(balance) : 'Por cotizar'}</b></p>
@@ -2049,21 +2052,21 @@ function ServiceDetail({
           <label>
             Seguimiento
             <select
-              disabled={busy}
               value={order.status}
-              onChange={(event) => requestStatus(event.target.value)}
+              disabled={!requestStatus || busy}
+              onChange={(event) => requestStatus?.(event.target.value)}
             >
               {administrativeStatuses.map((item) => (
                 <option key={item}>{item}</option>
               ))}
             </select>
           </label>
-          {!closed && <Button onClick={openProcess} disabled={busy}>
+          {!closed && openProcess && <Button onClick={openProcess} disabled={busy}>
             {order.technician_user_id
               ? 'Editar reparación'
               : 'Completar reparación'}
           </Button>}
-          {!closed && <Button onClick={openPayment} disabled={busy}>
+          {!closed && openPayment && <Button onClick={openPayment} disabled={busy}>
             <Banknote />
             Registrar pago
           </Button>}

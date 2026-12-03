@@ -15,7 +15,7 @@ const money = new Intl.NumberFormat("es-CO", {
 const EMPTY_SPLIT = { Efectivo: '', Tarjeta: '', Transferencia: '' };
 const moneyInput = (value: string | number) => { const digits = String(value ?? '').replace(/\D/g, ''); return digits ? `$ ${Number(digits).toLocaleString('es-CO')}` : ''; };
 
-export function PointOfSale({ cashOpen, canSeeCosts, products, cart, cartPrices = {}, setCartPrice, total, search, setSearch, add, setQty, checkout, receiptSettings = DEFAULT_RECEIPT_SETTINGS, onNotice, onCashShift, onFirstProduct, onOpenCash }: any) {
+export function PointOfSale({ cashOpen, canSeeCosts, canAdjustPrice = true, products, cart, cartPrices = {}, setCartPrice, total, search, setSearch, add, setQty, checkout, receiptSettings = DEFAULT_RECEIPT_SETTINGS, onNotice, onCashShift, onFirstProduct, onOpenCash }: any) {
   const receipt = normalizeReceiptSettings(receiptSettings);
   const scanRef = useRef<HTMLInputElement>(null);
   const cartRef = useRef<HTMLElement>(null);
@@ -90,6 +90,7 @@ export function PointOfSale({ cashOpen, canSeeCosts, products, cart, cartPrices 
     .filter(value => value > total).sort((a, b) => a - b).slice(0, 3);
   const invalidSplit = paymentMode === 'split' && splitRemaining !== 0;
   const openPriceEditor = (product: any) => {
+    if (!canAdjustPrice) return;
     setEditingPriceFor(product.id);
     setEditingPrice(String(linePrice(product)));
   };
@@ -267,7 +268,7 @@ export function PointOfSale({ cashOpen, canSeeCosts, products, cart, cartPrices 
                   </section>
                   <div className="pos-line-price">
                     <strong>{money.format(linePrice(p) * cart[p.id])}</strong>
-                    <button className="pos-edit-price" onClick={() => openPriceEditor(p)} aria-label={`Editar precio de ${p.name}`}><Pencil /></button>
+                    {canAdjustPrice && <button className="pos-edit-price" onClick={() => openPriceEditor(p)} aria-label={`Editar precio de ${p.name}`}><Pencil /></button>}
                   </div>
                   {editingPriceFor === p.id && (
                     <div className="pos-price-editor">

@@ -6,6 +6,9 @@ export type ReceiptSettings = {
   warranty: string;
   cashCalculator: boolean;
   blindCashClose: boolean;
+  restrictPriceEdits: boolean;
+  maxDiscountPercent: number;
+  blockBelowCost: boolean;
   paper: '58mm' | '80mm' | 'A4';
   logo: string;
 };
@@ -18,6 +21,9 @@ export const DEFAULT_RECEIPT_SETTINGS: ReceiptSettings = {
   warranty: '',
   cashCalculator: false,
   blindCashClose: true,
+  restrictPriceEdits: false,
+  maxDiscountPercent: 100,
+  blockBelowCost: false,
   paper: '80mm',
   logo: '',
 };
@@ -32,6 +38,9 @@ export function receiptSettings(value: unknown): ReceiptSettings {
     warranty: String(source.warranty ?? '').trim(),
     cashCalculator: source.cashCalculator === true,
     blindCashClose: source.blindCashClose !== false,
+    restrictPriceEdits: source.restrictPriceEdits === true,
+    maxDiscountPercent: typeof source.maxDiscountPercent === "number" && Number.isFinite(source.maxDiscountPercent) ? Math.max(0,Math.min(100,Math.floor(source.maxDiscountPercent))) : 100,
+    blockBelowCost: source.blockBelowCost === true,
     paper: source.paper === '58mm' || source.paper === 'A4' ? source.paper : '80mm',
     logo: typeof source.logo === 'string' && /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(source.logo) && source.logo.length <= 350000 ? source.logo : '',
   };
