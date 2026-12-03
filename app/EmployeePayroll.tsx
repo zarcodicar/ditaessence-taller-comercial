@@ -1,10 +1,10 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Eye, Percent, Plus, Printer, X } from 'lucide-react';
+import { ClipboardList, Eye, Percent, Plus, Printer, Search, Users, Wallet, X } from 'lucide-react';
 import { DayPicker } from 'react-day-picker';
 import { es } from 'date-fns/locale';
-import { serviceDayOffset } from './service-time';
+import { SERVICE_TIME_ZONE, serviceDay, serviceDayOffset, serviceInstant } from './service-time';
 import calendarStyles from './intake-calendar.module.css';
 import { Button } from '@/components/ui/button';
 import type { ReceiptSettings } from './receipt-settings';
@@ -20,24 +20,67 @@ const day = (date: Date) =>
   `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 
 const localDay = (value: string) => {
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? '' : day(date);
+  return serviceDay(value);
 };
 
-const dateTime = (value: string) =>
-  value ? new Date(value).toLocaleString('es-CO') : '—';
+const displayDay = (value: string) => value ? value.split('-').reverse().join('/') : '—';
+const dateTime = (value: string) => {
+  const instant=serviceInstant(value);
+  return Number.isFinite(instant.getTime()) ? displayDay(serviceDay(instant)) + ' · ' + instant.toLocaleTimeString('es-CO',{hour:'numeric',minute:'2-digit',timeZone:SERVICE_TIME_ZONE}) : '—';
+};
 
 function PayrollDate({ label, value, onChange }: {label:string; value:string; onChange:(value:string)=>void}) {
   const [open,setOpen]=useState(false);
   const selected=value ? new Date(value+'T12:00:00') : undefined;
   const today=new Date(serviceDayOffset(0)+'T12:00:00');
   return <div className="payroll-date"><span>{label}</span>
-    <Button type="button" variant="outline" aria-label={label+': '+(value || 'Sin fecha')} aria-expanded={open} onClick={()=>setOpen(!open)}>{value || 'Sin fecha'}</Button>
+    <Button type="button" variant="outline" aria-label={label+': '+(value || 'Sin fecha')} aria-expanded={open} onClick={()=>setOpen(!open)}>{value ? displayDay(value) : 'Sin fecha'}</Button>
     {open && <div className="payroll-date-panel">
       <DayPicker className={calendarStyles.calendar} locale={es} showOutsideDays mode="single" defaultMonth={selected || today} selected={selected} today={today} onSelect={date=>{onChange(date ? day(date) : '');setOpen(false);}} />
       <Button type="button" variant="outline" onClick={()=>{onChange('');setOpen(false);}}>Quitar fecha</Button>
     </div>}
   </div>;
+}
+
+function CommissionBreakdown({order}: {order:any}) {
+  const refund=Number(order.refunded_total || 0);
+  const net=order.final_total == null ? null : Math.max(0,Number(order.final_total)-refund);
+  const mode=order.commission_mode;
+  const amount=(value:unknown)=>value == null ? 'Sin registro' : money(value);
+  return <section className="payroll-breakdown" aria-label="Desglose de comisión">
+    <h4>Cálculo de la comisión</h4>
+    <dl>
+      <div><dt>Valor final original</dt><dd>{amount(order.final_total)}</dd></div>
+      <div><dt>Descuentos</dt><dd>Sin desglose separado</dd></div>
+      <div><dt>Devoluciones netas</dt><dd>{money(refund)}</dd></div>
+      <div><dt>Valor neto actual</dt><dd>{amount(net)}</dd></div>
+      <div><dt>Costo de repuestos</dt><dd>{amount(order.parts_cost)}</dd></div>
+      <div><dt>Base aplicada</dt><dd>{amount(order.commission_base)}</dd></div>
+      <div><dt>Porcentaje aplicado</dt><dd>{order.commission_percent == null ? 'Sin registro' : order.commission_percent+'%'}</dd></div>
+      <div className="payroll-breakdown-total"><dt>Comisión registrada</dt><dd>{amount(order.commission_amount)}</dd></div>
+    </dl>
+    {Array.isArray(order.refund_events) && <ul className="payroll-refund-events">
+      {order.refund_events.map((event:{reason:string;amount:number;compensation:boolean},index:number)=><li key={index}>
+        <span>{event.compensation ? 'Compensación' : 'Devolución'} · {event.reason}</span><strong>{money(event.amount)}</strong>
+      </li>)}
+    </ul>}
+    <p>{mode==='net' ? 'Base aplicada sobre el valor neto de la reparación.' : mode==='net_parts' ? 'Base aplicada sobre el valor neto, descontando los repuestos.' : 'La modalidad histórica no se guardó por separado.'} {order.commission_status==='paid' && 'Los ajustes posteriores no cambian el importe pagado.'}</p>
+  </section>;
+}
+
+function CommissionExample({mode}: {mode:string}) {
+  const [exampleMode,setExampleMode]=useState<string | null>(null);
+  const [values,setValues]=useState({net:'100000',parts:'10000',percent:'35'});
+  const net=Math.max(0,Number(values.net)||0),parts=Math.max(0,Number(values.parts)||0),percent=Math.min(100,Math.max(0,Number(values.percent)||0));
+  const base=Math.max(0,net-((exampleMode || mode)==='net' ? 0 : parts));
+  const commission=Math.round(base*percent/100);
+  return <section className="payroll-example">
+    <h4>Ejemplo de cálculo</h4>
+    <label>Modalidad del ejemplo<select value={exampleMode || mode} onChange={event=>setExampleMode(event.target.value)}><option value="net">Sobre el valor neto</option><option value="net_parts">Sobre el valor neto menos repuestos</option></select></label>
+    <div className="payroll-example-inputs">{([['net','Valor neto de la reparación'],['parts','Costo de repuestos'],['percent','Porcentaje']] as const).map(([key,label])=>
+      <label key={key}>{label}<input type="number" min="0" max={key==='percent'?100:undefined} step={key==='percent'?'0.01':'1'} value={values[key]} onChange={event=>setValues({...values,[key]:event.target.value})}/></label>)}</div>
+    <dl><div><dt>Base de comisión</dt><dd>{money(base)}</dd></div><div><dt>Comisión resultante</dt><dd>{money(commission)}</dd></div><div><dt>Margen antes de otros gastos</dt><dd>{money(net-parts-commission)}</dd></div></dl>
+  </section>;
 }
 
 type Props = {
@@ -51,18 +94,19 @@ export function EmployeePayroll({
   onCashShift,
   receiptSettings,
 }: Props) {
-  const today = new Date();
   const [from, setFrom] = useState(
-    day(new Date(today.getFullYear(), today.getMonth(), 1)),
+    serviceDayOffset(0).slice(0,7)+'-01',
   );
-  const [to, setTo] = useState(day(today));
-  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  const [to, setTo] = useState(serviceDayOffset(0));
+  const timeZone = SERVICE_TIME_ZONE;
   const [data, setData] = useState<any>({
     technicians: [],
     orders: [],
     settlements: [],
     items: [],
   });
+  const [calendarGeneration,setCalendarGeneration]=useState(0);
+  const closeCalendars=()=>setCalendarGeneration(value=>value+1);
   const [tab,setTab]=useState<'pending'|'history'|'settings'>('pending');
   const [search,setSearch]=useState('');
   const [drafts, setDrafts] = useState<Record<string, string>>({});
@@ -73,8 +117,8 @@ export function EmployeePayroll({
 
   const [addOpen, setAddOpen] = useState(false);
   const [addTech, setAddTech] = useState('');
-  const [liquidationFrom, setLiquidationFrom] = useState(day(today));
-  const [liquidationTo, setLiquidationTo] = useState(day(today));
+  const [liquidationFrom, setLiquidationFrom] = useState(serviceDayOffset(0));
+  const [liquidationTo, setLiquidationTo] = useState(serviceDayOffset(0));
   const [selectedOrders, setSelectedOrders] = useState<number[]>([]);
   const [liquidationNote, setLiquidationNote] = useState('');
   const [detailOrder, setDetailOrder] = useState<any>(null);
@@ -192,10 +236,11 @@ export function EmployeePayroll({
   const confirmPayment=confirmedPayment===confirmationKey;
   const historyRows = data.settlements.filter(
     (settlement: any) =>
-      (!historyTech || String(settlement.technician_id) === historyTech) && (!historyMethod || settlement.payment_method===historyMethod) && (!historyStatus || (historyStatus==='paid' ? Boolean(settlement.paid_at) : !settlement.paid_at)),
+      (!historyTech || String(settlement.technician_id) === historyTech) && (!historyMethod || settlement.payment_method===historyMethod) && (!historyStatus || (historyStatus==='compensated' ? Boolean(settlement.compensation) : historyStatus==='paid' ? Boolean(settlement.paid_at) && !settlement.compensation : !settlement.paid_at)),
   );
 
   function openAdd() {
+    closeCalendars();
     setAddTech('');
     setLiquidationFrom('');
     setLiquidationTo('');
@@ -214,6 +259,7 @@ export function EmployeePayroll({
   }
 
   function showReceipt(settlement: any, source = data) {
+    closeCalendars();
     setCorrection(null);
     setReceiptSettlement({
       ...settlement,
@@ -295,9 +341,9 @@ export function EmployeePayroll({
         <Button variant="outline" aria-pressed={tab==='history'} onClick={()=>setTab('history')}>Historial de liquidaciones</Button>
         <Button variant="outline" aria-pressed={tab==='settings'} onClick={()=>setTab('settings')}>Configuración de comisiones</Button>
       </nav>
-      <div className="payroll-period">
-        <PayrollDate label="Desde" value={from} onChange={setFrom} />
-        <PayrollDate label="Hasta" value={to} onChange={setTo} />
+      {tab !== 'settings' && <div className="payroll-period">
+        <PayrollDate key={`desde-${calendarGeneration}`} label="Desde" value={from} onChange={setFrom} />
+        <PayrollDate key={`hasta-${calendarGeneration}`} label="Hasta" value={to} onChange={setTo} />
         <Button
           variant="secondary"
           onClick={() => {
@@ -313,18 +359,18 @@ export function EmployeePayroll({
         >
           Actualizar
         </Button>
-      </div>
+      </div>}
 
-      <div className="payroll-summary">
-        <article>
+      {tab === 'pending' && <div className="payroll-summary">
+        <article><Users aria-hidden />
           <b>{new Set(pendingOrders.map((order:any)=>String(order.technician_user_id))).size}</b>
           <span>Técnicos con saldo pendiente</span>
         </article>
-        <article>
+        <article><ClipboardList aria-hidden />
           <b>{pendingOrders.length}</b>
           <span>Reparaciones sin liquidar</span>
         </article>
-        <article>
+        <article><Wallet aria-hidden />
           <b>
             {money(
               pendingOrders.reduce(
@@ -336,7 +382,7 @@ export function EmployeePayroll({
           </b>
           <span>Pendiente de liquidar</span>
         </article>
-        <article>
+        <article><Wallet aria-hidden />
           <b>
             {money(
               data.settlements.filter((settlement:any)=>settlement.paid_at).reduce(
@@ -348,19 +394,19 @@ export function EmployeePayroll({
           </b>
           <span>Total pagado en liquidaciones</span>
         </article>
-      </div>
+      </div>}
 
       {error && <p role="alert">{error}</p>}
 
       {tab === 'pending' && <section className="payroll-pending">
-        <label>Buscar técnico<input type="search" value={search} onChange={event=>setSearch(event.target.value)} /></label>
+        <label className="payroll-search"><Search aria-hidden /><input aria-label="Buscar técnico" placeholder="Buscar por nombre del técnico" type="search" value={search} onChange={event=>setSearch(event.target.value)} /></label>
         <div className="payroll-list">{data.technicians.filter((person:any)=>person.name.toLowerCase().includes(search.trim().toLowerCase())).map((person:any)=>{
           const orders=pendingOrders.filter((order:any)=>String(order.technician_user_id)===String(person.id));
           if (!orders.length) return null;
           const eligible=orders.filter((order:any)=>Number(order.paid_total)>=Number(order.final_total));
-          return <article className="payroll-card" key={person.id}><div><h3>{person.name}</h3>
-            <p>{person.commission_percent == null ? 'Sin porcentaje vigente' : person.commission_percent+'% vigente'} · {orders.length} sin liquidar · {orders.length-eligible.length} por cobrar</p>
-          </div><b>{money(eligible.reduce((sum:number,order:any)=>sum+Number(order.commission_amount),0))}</b>
+          return <article className="payroll-card payroll-technician-card" key={person.id}><div><h3>{person.name}</h3>
+            <p>{person.commission_percent == null ? 'Sin porcentaje vigente' : person.commission_percent+'% de comisión vigente'}</p>
+          </div><dl><div><dt>Pendientes</dt><dd>{orders.length}</dd></div><div><dt>Por cobrar</dt><dd>{orders.length-eligible.length}</dd></div></dl><div className="payroll-technician-balance"><small>Disponible para liquidar</small><b>{money(eligible.reduce((sum:number,order:any)=>sum+Number(order.commission_amount),0))}</b></div>
           <Button disabled={!eligible.length} onClick={()=>{openAdd();setAddTech(String(person.id));}}>Liquidar</Button></article>;
         })}</div>
         {!pendingOrders.some((order:any)=>data.technicians.some((person:any)=>String(person.id)===String(order.technician_user_id)&&person.name.toLowerCase().includes(search.trim().toLowerCase()))) && <p className="payroll-empty">No hay reparaciones pendientes para esta búsqueda.</p>}
@@ -370,7 +416,7 @@ export function EmployeePayroll({
           <span><Percent /></span>
           <div>
             <h3>Porcentajes de comisión por técnico</h3>
-            <p>Configura aquí el porcentaje de cada técnico antes de liquidar sus reparaciones.</p>
+            <p>Los cambios se aplican a nuevas comisiones. Las comisiones históricas conservan sus valores.</p>
           </div>
         </header>
         <label className="payroll-mode">Base para nuevas comisiones
@@ -381,6 +427,7 @@ export function EmployeePayroll({
             finally { setBusy(false); }
           }}><option value="net_parts">Valor neto menos costo de repuestos</option><option value="net">Valor neto de la reparación</option></select>
         </label>
+        <CommissionExample mode={data.commissionMode || 'net_parts'} />
         <div className="payroll-list">
           {activeTechnicians.map((technician: any) => (
             <article className="payroll-card" key={technician.id}>
@@ -425,28 +472,27 @@ export function EmployeePayroll({
               Historial de pagos realizados a los técnicos.
             </p>
           </div>
-          <label>
+        </header>
+        <div className="payroll-history-filters"><label>
             Técnico
             <select
               value={historyTech}
               onChange={(event) => setHistoryTech(event.target.value)}
             >
               <option value="">Todos los técnicos</option>
-              {activeTechnicians.map((technician: any) => (
+              {data.technicians.map((technician: any) => (
                 <option key={technician.id} value={technician.id}>
                   {technician.name}
                 </option>
               ))}
             </select>
           </label>
-        </header>
-        <div className="payroll-module-tabs"><label>Medio<select value={historyMethod} onChange={event=>setHistoryMethod(event.target.value)}><option value="">Todos</option><option>Efectivo</option><option>Transferencia</option><option>Tarjeta</option></select></label><label>Estado<select value={historyStatus} onChange={event=>setHistoryStatus(event.target.value)}><option value="">Todos</option><option value="paid">Pagadas</option><option value="pending">Por pagar</option></select></label></div>
+        <label>Medio<select value={historyMethod} onChange={event=>setHistoryMethod(event.target.value)}><option value="">Todos</option><option>Efectivo</option><option>Transferencia</option><option>Tarjeta</option></select></label><label>Estado<select value={historyStatus} onChange={event=>setHistoryStatus(event.target.value)}><option value="">Todos</option><option value="paid">Pagadas</option><option value="pending">Por pagar</option><option value="compensated">Compensadas</option></select></label></div>
         {loading ? (
           <p className="payroll-empty">Actualizando liquidaciones…</p>
         ) : historyRows.length === 0 ? (
           <p className="payroll-empty">
-            No hay liquidaciones en esta vista. Usa “Agregar liquidación” para
-            revisar las reparaciones pendientes.
+            {data.settlements.length ? 'No hay liquidaciones que coincidan con los filtros.' : 'No hay liquidaciones registradas para el período.'}
           </p>
         ) : (
           <div className="payroll-history-list">
@@ -492,6 +538,7 @@ export function EmployeePayroll({
                 <X />
               </button>
             </header>
+            <div className="payroll-modal-body">
             <div className="payroll-modal-fields">
               <label>
                 Técnico *
@@ -511,37 +558,16 @@ export function EmployeePayroll({
                 </select>
               </label>
               <div className="payroll-date-range">
-                <PayrollDate label="Desde de entrega" value={liquidationFrom} onChange={value=>{setLiquidationFrom(value);setSelectedOrders([]);}} />
-                <PayrollDate label="Hasta de entrega" value={liquidationTo} onChange={value=>{setLiquidationTo(value);setSelectedOrders([]);}} />
-                <div>
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    onClick={() => {
-                      const current = new Date();
-                      const monday = new Date(current);
-                      monday.setDate(current.getDate() - ((current.getDay() + 6) % 7));
-                      setLiquidationFrom(day(monday));
-                      setLiquidationTo(day(current));
-                      setSelectedOrders([]);
-                    }}
-                  >
-                    Esta semana
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    onClick={() => {
-                      const current = new Date();
-                      const start = new Date(current);
-                      start.setDate(current.getDate() - 14);
-                      setLiquidationFrom(day(start));
-                      setLiquidationTo(day(current));
-                      setSelectedOrders([]);
-                    }}
-                  >
-                    Últimos 15 días
-                  </Button>
+                <PayrollDate key={`desde-${calendarGeneration}`} label="Desde de entrega" value={liquidationFrom} onChange={value=>{setLiquidationFrom(value);setSelectedOrders([]);}} />
+                <PayrollDate key={`hasta-${calendarGeneration}`} label="Hasta de entrega" value={liquidationTo} onChange={value=>{setLiquidationTo(value);setSelectedOrders([]);}} />
+                <div className="payroll-date-quick">
+                  {(['Hoy','Esta semana','Últimos 15 días','Este mes','Todas las pendientes'] as const).map(period=>
+                    <Button key={period} type="button" variant="secondary" onClick={()=>{
+                      const current=serviceDayOffset(0);
+                      const weekday=new Date(current+'T12:00:00Z').getUTCDay();
+                      const starts={Hoy:current,'Esta semana':serviceDayOffset(-((weekday+6)%7)),'Últimos 15 días':serviceDayOffset(-14),'Este mes':current.slice(0,7)+'-01','Todas las pendientes':''};
+                      closeCalendars();setLiquidationFrom(starts[period]);setLiquidationTo(starts[period]?current:'');setSelectedOrders([]);
+                    }}>{period}</Button>)}
                 </div>
               </div>
               <label className="payroll-payment-method">
@@ -622,14 +648,14 @@ export function EmployeePayroll({
                       </h4>
                       <p>
                         {order.device_brand} {order.device_model} ·{' '}
-                        {money(order.final_total)} − {money(order.parts_cost)} ·{' '}
+                        Base {order.commission_base == null ? 'sin registro' : money(order.commission_base)} ·{' '}
                         {order.commission_percent}% · Entregada: {dateTime(order.delivered_at)}
                       </p>
                     </div>
                     <strong>{money(order.commission_amount)}</strong>
                     <button
                       className="payroll-eye"
-                      onClick={() => setDetailOrder(order)}
+                      onClick={() => {closeCalendars();setDetailOrder(order);}}
                       aria-label={`Ver ${order.order_number}`}
                     >
                       <Eye />
@@ -639,6 +665,7 @@ export function EmployeePayroll({
               )}
             </div>
             {confirmPayment && <p role="status">Confirma el pago de {money(liquidationTotal)} por {paymentMethod}.</p>}
+            </div>
             <footer>
               <Button variant="secondary" onClick={() => setAddOpen(false)}>
                 Cerrar
@@ -683,30 +710,10 @@ export function EmployeePayroll({
                     .join(' ') || '—'}
                 </dd>
               </div>
-              <div>
-                <dt>Valor final</dt>
-                <dd>{money(detailOrder.final_total)}</dd>
-              </div>
-              <div>
-                <dt>Repuestos</dt>
-                <dd>{money(detailOrder.parts_cost)}</dd>
-              </div>
-              <div>
-                <dt>Base</dt>
-                <dd>{money(detailOrder.commission_base)}</dd>
-              </div>
-              <div>
-                <dt>Comisión</dt>
-                <dd>
-                  {detailOrder.commission_percent}% ·{' '}
-                  {money(detailOrder.commission_amount)}
-                </dd>
-              </div>
-              <div>
-                <dt>Reparación terminada</dt>
-                <dd>{dateTime(detailOrder.repair_completed_at)}</dd>
-              </div>
+              <div><dt>Finalización</dt><dd>{dateTime(detailOrder.repair_completed_at)}</dd></div>
+              <div><dt>Entrega</dt><dd>{dateTime(detailOrder.delivered_at)}</dd></div>
             </dl>
+            <CommissionBreakdown order={detailOrder} />
             <h4>Trabajo realizado</h4>
             <p>
               {detailOrder.technical_report ||

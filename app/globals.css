@@ -1283,3 +1283,47 @@ main.min-h-screen :is(.pos-search,.sales-search,.inventory-search,.inventory-for
 
 .payroll-view button[data-slot=button][class*="bg-secondary"] { background:#252d3a!important; border-color:#465163!important; color:#f8fafc!important; box-shadow:none!important; }
 .payroll-view button[data-slot=button][class*="bg-secondary"]:hover { background:#303b4d!important; }
+
+/* Technician payments */
+.payroll-view .payroll-summary { grid-template-columns:repeat(4,minmax(0,1fr));gap:.75rem; }
+.payroll-view .payroll-summary article { display:grid;grid-template-columns:auto minmax(0,1fr);gap:.3rem .65rem;min-width:0;background:#141922;border-color:#303a48; }
+.payroll-view .payroll-summary svg { width:1.1rem;height:1.1rem;color:#a9b7c9; }
+.payroll-view .payroll-summary b { grid-column:2;font-size:clamp(1rem,2vw,1.45rem);overflow-wrap:anywhere; }
+.payroll-view .payroll-summary span { font-size:.82rem; }
+.payroll-view .payroll-search { display:flex;align-items:center;gap:.65rem;width:min(100%,30rem);padding:0 .8rem;border:1px solid #3b4656;border-radius:.7rem;background:#0e1219;color:#b6c3d3; }
+.payroll-view .payroll-search:focus-within { border-color:#a3e635; }
+.payroll-view .payroll-search input { min-width:0;width:100%;min-height:2.6rem;border:0;background:transparent;color:#f8fafc;outline:none; }
+.payroll-view .payroll-technician-card { grid-template-columns:minmax(8rem,1fr) minmax(9rem,1fr) minmax(8rem,1fr) auto;align-items:center;background:#141922;border-color:#303a48; }
+.payroll-technician-card dl { display:flex;flex-wrap:wrap;gap:.4rem 1rem;margin:0; }
+.payroll-technician-card dt,.payroll-technician-balance small { color:#b0bed0;font-size:.76rem; }
+.payroll-technician-card dd,.payroll-technician-balance b { margin:0;color:#f8fafc;font-weight:750; }
+.payroll-technician-balance { display:grid;gap:.2rem; }
+.payroll-technician-card .button { width:auto;justify-self:end; }
+.payroll-history-filters { display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.7rem;margin-bottom:.8rem; }
+.payroll-history-filters label,.payroll-example label { display:grid;gap:.3rem;color:#c7d3e0;font-size:.82rem; }
+.payroll-history-filters select,.payroll-example select,.payroll-example input { width:100%;min-width:0;min-height:2.55rem;padding:.45rem .65rem;border:1px solid #3b4656;border-radius:.65rem;background:#10151d;color:#f8fafc; }
+.payroll-view .payroll-commission-settings,.payroll-view .payroll-commission-settings .payroll-card { background:#141922;border-color:#303a48; }
+.payroll-view .payroll-commission-settings > header > span { background:#232c38;color:#becbda; }
+.payroll-view .payroll-commission-settings p { color:#b8c5d5; }
+.payroll-example,.payroll-breakdown { display:grid;gap:.75rem;padding:1rem;border:1px solid #303a48;border-radius:.8rem;background:#10151d; }
+.payroll-example h4,.payroll-breakdown h4 { color:#f8fafc;font-weight:800; }
+.payroll-example-inputs,.payroll-example dl,.payroll-breakdown dl { display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.7rem;margin:0; }
+.payroll-example dt,.payroll-breakdown dt,.payroll-breakdown p { color:#b8c5d5;font-size:.8rem; }
+.payroll-example dd,.payroll-breakdown dd { margin:.15rem 0 0;color:#f8fafc;font-weight:750; }
+.payroll-breakdown-total { border-left:2px solid #a3e635;padding-left:.6rem; }
+.payroll-modal-fields .payroll-date > .button { width:100%;justify-content:flex-start; }
+@media(max-width:950px) { .payroll-view .payroll-summary { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+@media(max-width:700px) {
+  .payroll-view .payroll-technician-card,.payroll-breakdown dl { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .payroll-history-filters,.payroll-example-inputs,.payroll-example dl { grid-template-columns:1fr; }
+}
+.payroll-view .payroll-summary svg { grid-row:1 / span 2; }
+.payroll-view .payroll-summary span { grid-column:2;grid-row:1; }
+.payroll-pending { display:grid;gap:.8rem; }
+.payroll-refund-events { display:grid;gap:.45rem;padding:0;margin:0;list-style:none; }
+.payroll-refund-events li { display:flex;justify-content:space-between;gap:.65rem;padding:.55rem 0;border-top:1px solid #303a48;color:#c7d3e0;font-size:.82rem; }
+.payroll-modal { grid-template-rows:auto minmax(0,1fr) auto; }
+.payroll-modal-body { min-height:0;overflow-y:auto;overscroll-behavior:contain; }
+.payroll-modal-body .payroll-order-list { overflow:visible; }
+.payroll-modal-body > .payroll-actions { padding:.65rem 1.35rem; }
+.payroll-view .payroll-detail .payroll-breakdown dl { gap:.7rem; }

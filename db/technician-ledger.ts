@@ -30,7 +30,13 @@ export async function readLedger(db:any, from:string, to:string, timeZone='UTC',
     o.reported_issue,o.technical_report,o.technician_user_id,o.technician_name,o.final_total,o.parts_cost,
     o.commission_base,o.commission_mode,o.commission_percent,o.commission_amount,o.commission_status,o.repair_completed_at,o.delivered_at,
     COALESCE((SELECT SUM(p.amount) FROM pos_service_payments p WHERE p.business_id=o.business_id AND p.order_id=o.id),0) AS paid_total,
+    COALESCE(refunds.total,0) AS refunded_total, refunds.events AS refund_events,
     i.settlement_id FROM pos_service_orders o LEFT JOIN pos_technician_settlement_items i ON i.order_id=o.id AND i.business_id=o.business_id
+    LEFT JOIN LATERAL (
+      SELECT SUM(CASE WHEN r.compensates_id IS NULL THEN r.amount ELSE -r.amount END) AS total,
+        jsonb_agg(jsonb_build_object('reason',r.reason,'amount',r.amount,'compensation',r.compensates_id IS NOT NULL) ORDER BY r.id) AS events
+      FROM pos_returns r WHERE r.business_id=o.business_id AND r.source_type='service_order' AND r.source_id=o.id::text
+    ) refunds ON TRUE
     WHERE o.business_id=? AND o.commission_status IN ('pending','paid')
     AND (o.commission_status='pending' OR ?='' OR (o.delivered_at::timestamptz AT TIME ZONE ?)::date>=CAST(NULLIF(?,'') AS date))
     AND (?='' OR (o.delivered_at::timestamptz AT TIME ZONE ?)::date<=CAST(NULLIF(?,'') AS date))
