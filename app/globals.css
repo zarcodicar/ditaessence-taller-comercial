@@ -1243,3 +1243,43 @@ main.min-h-screen :is(.pos-search,.sales-search,.inventory-search,.inventory-for
 }
 .returns-view .returns-layout > * { min-width:0; }
 .returns-view .returns-form { scroll-margin-top:5rem; }
+
+.payroll-module-tabs { display:flex; flex-wrap:wrap; gap:.5rem; }
+.payroll-view .payroll-module-tabs button[data-slot=button] { background:#252d3a!important; border-color:#465163!important; color:#e7eef7!important; box-shadow:none!important; }
+.payroll-view .payroll-module-tabs button[aria-pressed=true] { background:#25351a!important; border-color:#b6f000!important; color:#e5ffb0!important; }
+.payroll-view :is(.payroll-pending,.payroll-mode) { display:grid; gap:.65rem; }
+.payroll-view :is(.payroll-pending,.payroll-mode) :is(input,select) { max-width:100%; min-height:2.55rem; padding:.45rem .65rem; border:1px solid #465163; border-radius:.55rem; background:#141922; color:#eef4fa; }
+
+@media print {
+  .payroll-receipt[data-paper="58mm"] { width:58mm!important; }
+  .payroll-receipt[data-paper="80mm"] { width:80mm!important; }
+  .payroll-receipt[data-paper="A4"] { width:190mm!important; }
+}
+
+.payroll-date { position:relative; display:grid; gap:.25rem; min-width:0; }
+.payroll-date-panel { position:absolute; top:100%; left:0; z-index:15; width:min(18rem,calc(100vw - 2rem)); padding-bottom:.35rem; background:#141922; border-radius:.75rem; }
+.payroll-modal .payroll-date-panel { position:static; grid-column:1/-1; }
+.payroll-view .payroll-date button[data-slot=button] { background:#252d3a!important; border-color:#465163!important; color:#e7eef7!important; box-shadow:none!important; }
+@media(max-width:550px) {
+  .payroll-period .payroll-date:nth-child(2) .payroll-date-panel { right:0; left:auto; }
+}
+
+.payroll-view .payroll-date-panel .rdp-nav button svg { color:#e7eef7; fill:currentColor; }
+.payroll-view .payroll-receipt-actions button[data-slot=button][class*="bg-secondary"],
+.payroll-view .payroll-receipt-actions button[data-slot=button][class*="bg-background"] { background:#252d3a!important; border-color:#465163!important; color:#f8fafc!important; box-shadow:none!important; }
+.payroll-receipt-meta p > * { min-width:0; overflow-wrap:anywhere; }
+@media print {
+  .payroll-receipt[data-paper] { box-sizing:border-box!important; }
+  .payroll-receipt[data-paper="A4"] { page:dtc-sale-a4; }
+  .payroll-receipt-meta p,.payroll-receipt-total,.payroll-receipt footer { break-inside:avoid; }
+}
+.payroll-date-range > .payroll-date:has(.payroll-date-panel) { grid-column:1/-1; }
+
+@media print {
+  main.min-h-screen .payroll-receipt[data-paper="58mm"] { width:58mm!important; max-width:58mm!important; padding-inline:2mm!important; }
+  main.min-h-screen .payroll-receipt[data-paper="80mm"] { width:80mm!important; max-width:80mm!important; }
+  main.min-h-screen .payroll-receipt[data-paper="A4"] { width:190mm!important; max-width:190mm!important; }
+}
+
+.payroll-view button[data-slot=button][class*="bg-secondary"] { background:#252d3a!important; border-color:#465163!important; color:#f8fafc!important; box-shadow:none!important; }
+.payroll-view button[data-slot=button][class*="bg-secondary"]:hover { background:#303b4d!important; }

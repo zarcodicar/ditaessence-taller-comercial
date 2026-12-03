@@ -4,7 +4,7 @@ import { prepareInventoryImport } from '../../inventory-import';
 import { normalizeUnitIdentifiers, validUnitIdentifiers } from '../../inventory-units';
 import { hasDescriptiveVoidReason } from '../../sale-void-reason';
 import { cashCategories } from '../../cash-settings';
-import { ensureLedger, readLedger, createSettlement, paySettlements } from '@/db/technician-ledger';
+import { ensureLedger, readLedger, createSettlement, paySettlements, compensateSettlement } from '@/db/technician-ledger';
 import { env } from '@/db/railway';
 import { DEFAULT_RECEIPT_SETTINGS, receiptSettings } from '../../receipt-settings';
 
@@ -124,7 +124,7 @@ async function seedDemoData() {
   await env.DB.transaction(async db => {
     // Cada apertura arranca desde la misma demostración. Durante la visita se
     // puede operar normalmente; el siguiente ingreso recupera este estado.
-    for (const table of ['pos_inventory_category_archive','pos_inventory_suppliers','pos_inventory_imports','pos_inventory_units','pos_inventory_adjustments','pos_service_stock_movements','pos_inventory_receipts','pos_returns','pos_service_photos','pos_technician_settlement_items','pos_technician_settlements','pos_service_parts','pos_service_payments','pos_service_order_events','pos_service_orders','pos_service_technician_commissions','pos_service_settings','pos_employees','pos_employee_payroll','pos_cash_movements','pos_cash_shifts','pos_notifications','pos_synced_sales','pos_business_state','pos_sessions']) {
+    for (const table of ['pos_inventory_category_archive','pos_inventory_suppliers','pos_inventory_imports','pos_inventory_units','pos_inventory_adjustments','pos_service_stock_movements','pos_inventory_receipts','pos_technician_settlement_compensations','pos_commission_config_events','pos_returns','pos_service_photos','pos_technician_settlement_items','pos_technician_settlements','pos_service_parts','pos_service_payments','pos_service_order_events','pos_service_orders','pos_service_technician_commissions','pos_service_settings','pos_employees','pos_employee_payroll','pos_cash_movements','pos_cash_shifts','pos_notifications','pos_synced_sales','pos_business_state','pos_sessions']) {
       await db.prepare(`DELETE FROM ${table} WHERE business_id=?`).bind(businessId).run();
     }
     await db.prepare('INSERT INTO pos_business_state (id,business_id,products,sales,categories,receipt_settings,category_catalog_version,updated_at) VALUES (?,?,?,?,?,?,1,?) ON CONFLICT (id) DO NOTHING').bind(businessId,businessId,'[]','[]','[]',JSON.stringify({ ...DEFAULT_RECEIPT_SETTINGS, businessName: 'DTC Stage · Demostración', phone: '300 555 0148', address: 'Bogotá, Colombia' }),now()).run();
@@ -220,6 +220,15 @@ async function seedDemoData() {
         if (paymentShift) await db.prepare('UPDATE pos_cash_shifts SET repair_transfer_income=repair_transfer_income+160000 WHERE id=?').bind(paymentShift.id).run();
       }
     }
+    if (valentina && !await db.prepare("SELECT id FROM pos_service_orders WHERE business_id=? AND order_number='OS-005'").bind(businessId).first()) {
+      const at=now();
+      const sample=await db.prepare(`INSERT INTO pos_service_orders (business_id,order_number,customer_name,customer_phone,device_type,device_brand,device_model,reported_issue,planned_service,status,estimated_total,final_total,parts_cost,created_by_user_id,created_by_name,created_at,updated_at,delivered_at,technician_user_id,technician_name,commission_percent,commission_base,commission_amount,commission_mode,commission_status,commission_settled_at)
+        VALUES (?,'OS-005','Cliente ficticio','300 555 0120','Celular','Motorola','Moto G54','Puerto de carga','Cambio de puerto','Entregado',100000,100000,10000,1,'Demostración',?,?,?,?,?,35,70000,24500,'net_parts','pending',?) RETURNING id`).bind(businessId,at,at,at,valentina.id,valentina.name,at).first<any>();
+      await db.prepare("INSERT INTO pos_service_payments (business_id,order_id,kind,payment_method,amount,actor_name,created_at) VALUES (?,?,'Saldo','Transferencia',100000,'Demostración',?)").bind(businessId,sample.id,at).run();
+      await db.prepare("INSERT INTO pos_returns (business_id,return_type,source_type,source_id,source_number,amount,payment_method,reason,actor_name,created_at,commission_delta) VALUES (?,'service_refund','service_order',?,'OS-005',20000,'Transferencia','Ajuste ficticio de garantía','Demostración',?,-7000)").bind(businessId,String(sample.id),at).run();
+    }
+    const paidExample=await db.prepare("SELECT id,total FROM pos_technician_settlements WHERE business_id=? AND payment_method='Transferencia' AND created_by='Administración' ORDER BY id LIMIT 1").bind(businessId).first<any>();
+    if (paidExample) await db.prepare("INSERT INTO pos_technician_settlement_compensations (business_id,settlement_id,amount,payment_method,reason,actor_id,actor_name,created_at) VALUES (?,?,?,'Transferencia','Recuperación ficticia del pago',1,'Demostración',?) ON CONFLICT (business_id,settlement_id) DO NOTHING").bind(businessId,paidExample.id,paidExample.total,now()).run();
     demoStep = 'devolución';
     const returnItems = JSON.stringify([{ id: 105, name: 'Funda antigolpes iPhone 13', qty: 1, price: 32000 }]);
     const existingReturn = await db.prepare("SELECT id FROM pos_returns WHERE business_id=? AND source_type='sale' AND source_id IN ('demo-sale-002','demo-sale-003') LIMIT 1").bind(businessId).first<any>();
@@ -249,6 +258,7 @@ async function initializeTables() {
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS pos_businesses (id BIGSERIAL PRIMARY KEY, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active', plan TEXT NOT NULL DEFAULT 'monthly', expires_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)").run();
   await env.DB.prepare("INSERT INTO pos_businesses (id,code,name,status,plan,created_at,updated_at) VALUES (1,'demo-dtc-stage','DTC Stage','active','demo',?,?) ON CONFLICT (id) DO NOTHING").bind(now(),now()).run();
   await ensureLedger(env.DB);
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS pos_commission_config_events (id BIGSERIAL PRIMARY KEY,business_id BIGINT NOT NULL,technician_id BIGINT,field TEXT NOT NULL,previous_value TEXT,new_value TEXT NOT NULL,actor_id BIGINT NOT NULL,actor_name TEXT NOT NULL,created_at TEXT NOT NULL)").run();
   await env.DB.prepare('CREATE TABLE IF NOT EXISTS pos_service_photos (id BIGSERIAL PRIMARY KEY,order_id BIGINT NOT NULL,image TEXT NOT NULL)').run();
   await env.DB.batch([
     env.DB.prepare('CREATE TABLE IF NOT EXISTS pos_users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, username TEXT NOT NULL, password_hash TEXT NOT NULL, role TEXT NOT NULL, permissions TEXT NOT NULL DEFAULT \'[]\', created_at TEXT NOT NULL)'),
@@ -356,6 +366,8 @@ async function initializeTables() {
   await env.DB.prepare('ALTER TABLE pos_returns ADD COLUMN IF NOT EXISTS payment_breakdown TEXT').run();
   await env.DB.prepare('ALTER TABLE pos_returns ADD COLUMN IF NOT EXISTS compensates_id BIGINT').run();
   await env.DB.prepare('ALTER TABLE pos_returns ADD COLUMN IF NOT EXISTS actor_user_id BIGINT').run();
+  await env.DB.prepare("ALTER TABLE pos_service_settings ADD COLUMN IF NOT EXISTS commission_mode TEXT NOT NULL DEFAULT 'net_parts'").run();
+  await env.DB.prepare("ALTER TABLE pos_service_orders ADD COLUMN IF NOT EXISTS commission_mode TEXT").run();
   await env.DB.prepare('ALTER TABLE pos_returns ADD COLUMN IF NOT EXISTS commission_delta INTEGER NOT NULL DEFAULT 0').run();
   await env.DB.prepare('CREATE UNIQUE INDEX IF NOT EXISTS idx_pos_returns_compensation ON pos_returns(business_id,compensates_id) WHERE compensates_id IS NOT NULL').run();
   await env.DB.prepare('CREATE UNIQUE INDEX IF NOT EXISTS idx_pos_returns_request ON pos_returns(business_id,source_type,source_id,request_ref) WHERE request_ref IS NOT NULL').run();
@@ -472,7 +484,10 @@ export async function GET(request: Request) {
     const from=url.searchParams.get('from')||'', to=url.searchParams.get('to')||'';
     const requestedTimeZone=String(url.searchParams.get('timeZone')||'UTC');
     const timeZone=/^[A-Za-z_]+(?:\/[A-Za-z0-9_+\-]+)+$/.test(requestedTimeZone)&&requestedTimeZone.length<=64?requestedTimeZone:'UTC';
-    return json(await readLedger(env.DB,from,to,timeZone,user.businessId));
+    const ledger=await readLedger(env.DB,from,to,timeZone,user.businessId);
+    const settings=await env.DB.prepare('SELECT commission_mode FROM pos_service_settings WHERE business_id=?').bind(user.businessId).first<any>();
+    return json({...ledger,commissionMode:settings?.commission_mode || 'net_parts'});
+
   }
   if (url.searchParams.get('resource') === 'employee-payroll') {
     if (!user || user.role !== 'owner') return json({ error: 'Solo el propietario puede consultar pagos de empleados.' }, 403);
@@ -647,7 +662,15 @@ export async function GET(request: Request) {
         AND (?='' OR (r.created_at::timestamptz AT TIME ZONE 'America/Bogota')::date <= NULLIF(?,'')::date)),0) AS technician_commissions
       FROM pos_service_orders o LEFT JOIN pos_service_payments p ON p.business_id=o.business_id AND p.order_id=o.id
       WHERE o.business_id=? AND (?='' OR substr(o.created_at,1,10)>=?) AND (?='' OR substr(o.created_at,1,10)<=?)`).bind(user.businessId,from,from,to,to,user.businessId,from,from,to,to,user.businessId,from,from,to,to,user.businessId,from,from,to,to,user.businessId,from,from,to,to,user.businessId,from,from,to,to).first<any>();
-    return json({ summary: row || { orders_count: 0, income: 0, parts_cost: 0, pending: 0 } });
+    const payroll = await env.DB.prepare(`SELECT
+      COALESCE((SELECT SUM(total) FROM pos_technician_settlements WHERE business_id=? AND paid_at IS NOT NULL
+        AND (?='' OR (paid_at::timestamptz AT TIME ZONE 'America/Bogota')::date>=NULLIF(?,'')::date)
+        AND (?='' OR (paid_at::timestamptz AT TIME ZONE 'America/Bogota')::date<=NULLIF(?,'')::date)),0) AS settlement_paid,
+      COALESCE((SELECT SUM(amount) FROM pos_technician_settlement_compensations WHERE business_id=?
+        AND (?='' OR (created_at::timestamptz AT TIME ZONE 'America/Bogota')::date>=NULLIF(?,'')::date)
+        AND (?='' OR (created_at::timestamptz AT TIME ZONE 'America/Bogota')::date<=NULLIF(?,'')::date)),0) AS settlement_recovered`)
+      .bind(user.businessId,from,from,to,to,user.businessId,from,from,to,to).first<any>();
+    return json({summary:{...row,...payroll}});
   }
   if (url.searchParams.get('resource') === 'backup') {
     if (!user || user.role !== 'owner') return json({ error: 'Solo el propietario puede descargar respaldos.' }, 403);
@@ -798,10 +821,10 @@ export async function POST(request: Request) {
     const safeUser = { id: user.id, name: user.name, username: user.username, role: user.role, permissions: JSON.parse(user.permissions || '[]') };
     return json({ user: safeUser, cashShift: await activeCashShift(safeUser) }, 200, { 'Set-Cookie': await session(Number(user.id)) });
   }
-  if (['create-technician-settlement','pay-technician-settlements'].includes(data.action)) {
+  if (['create-technician-settlement','pay-technician-settlements','compensate-technician-settlement'].includes(data.action)) {
     const actor=await current(request);
     if(!actor || actor.role!=='owner') return json({error:'Solo el propietario puede liquidar y pagar.'},403);
-    const result=data.action==='create-technician-settlement'?await createSettlement(env.DB,data,actor):await paySettlements(env.DB,data,actor);
+    const result=data.action==='create-technician-settlement'?await createSettlement(env.DB,data,actor):data.action==='compensate-technician-settlement'?await compensateSettlement(env.DB,data,actor):await paySettlements(env.DB,data,actor);
     return json({ok:true,...result,cashShift:await activeCashShift(actor)});
   }
   if (data.action === 'setup') {
@@ -1101,6 +1124,21 @@ export async function POST(request: Request) {
     });
     return json({ order: { id: result.id, order_number: result.orderNumber }, cashShift: await activeCashShift(actor) }, 201);
   }
+  if (data.action === 'save-service-commission-mode') {
+    const owner = await current(request);
+    if (owner?.role !== 'owner') return json({error:'Solo el propietario puede configurar comisiones.'},403);
+    const mode = String(data.mode || '');
+    if (!['net','net_parts'].includes(mode)) return json({error:'Modalidad de comisión inválida.'},400);
+    await env.DB.transaction(async db => {
+      const previous = await db.prepare('SELECT commission_mode FROM pos_service_settings WHERE business_id=? FOR UPDATE').bind(owner.businessId).first<any>();
+      if (!previous) throw new Error('No encontramos la configuración del negocio.');
+      if (previous.commission_mode === mode) return;
+      const at = now();
+      await db.prepare('UPDATE pos_service_settings SET commission_mode=?,updated_by_name=?,updated_at=? WHERE business_id=?').bind(mode,owner.name,at,owner.businessId).run();
+      await db.prepare("INSERT INTO pos_commission_config_events (business_id,field,previous_value,new_value,actor_id,actor_name,created_at) VALUES (?,'mode',?,?,?,?,?)").bind(owner.businessId,previous.commission_mode,mode,owner.id,owner.name,at).run();
+    });
+    return json({ok:true,mode});
+  }
   if (data.action === 'save-service-settings') {
     const owner = await current(request); if (!owner || owner.role !== 'owner') return json({ error: 'Solo el propietario puede configurar comisiones.' }, 403);
     const percent = Number(data.technicianCommissionPercent); if (!Number.isFinite(percent) || percent < 0 || percent > 100) return json({ error: 'El porcentaje debe estar entre 0 y 100.' }, 400);
@@ -1135,11 +1173,16 @@ export async function POST(request: Request) {
     const owner = await current(request); if (!owner || owner.role !== 'owner') return json({ error: 'Solo el propietario puede configurar comisiones.' }, 403);
     const technicianId = Number(data.technicianId), percent = Number(data.commissionPercent);
     if (!Number.isInteger(technicianId) || technicianId < 1 || !Number.isFinite(percent) || percent < 0 || percent > 100) return json({ error: 'El porcentaje debe estar entre 0 y 100.' }, 400);
-    const technician = await env.DB.prepare('SELECT id FROM pos_employees WHERE business_id=? AND id=? AND is_technician=1').bind(owner.businessId,technicianId).first();
-    if (!technician) return json({ error: 'No encontramos ese técnico en tu negocio.' }, 404);
-    await env.DB.prepare('INSERT INTO pos_service_technician_commissions (business_id,technician_id,commission_percent,updated_by_name,updated_at) VALUES (?,?,?,?,?) ON CONFLICT (technician_id) DO UPDATE SET business_id=EXCLUDED.business_id,commission_percent=EXCLUDED.commission_percent,updated_by_name=EXCLUDED.updated_by_name,updated_at=EXCLUDED.updated_at RETURNING technician_id').bind(owner.businessId,technicianId,percent,owner.name,now()).run();
-    const saved = await env.DB.prepare('SELECT commission_percent FROM pos_service_technician_commissions WHERE business_id=? AND technician_id=?').bind(owner.businessId,technicianId).first<any>();
-    return json({ ok: true, percent: Number(saved?.commission_percent ?? percent) });
+    const changed = await env.DB.transaction(async db => {
+    const technician = await db.prepare('SELECT id FROM pos_employees WHERE business_id=? AND id=? AND is_technician=1 FOR UPDATE').bind(owner.businessId,technicianId).first();
+    if (!technician) return false;
+    const previous = await db.prepare('SELECT commission_percent FROM pos_service_technician_commissions WHERE business_id=? AND technician_id=?').bind(owner.businessId,technicianId).first<any>();
+    if (previous && Number(previous.commission_percent) === percent) return true;
+    await db.prepare('INSERT INTO pos_service_technician_commissions (business_id,technician_id,commission_percent,updated_by_name,updated_at) VALUES (?,?,?,?,?) ON CONFLICT (technician_id) DO UPDATE SET business_id=EXCLUDED.business_id,commission_percent=EXCLUDED.commission_percent,updated_by_name=EXCLUDED.updated_by_name,updated_at=EXCLUDED.updated_at RETURNING technician_id').bind(owner.businessId,technicianId,percent,owner.name,now()).run();
+    await db.prepare("INSERT INTO pos_commission_config_events (business_id,technician_id,field,previous_value,new_value,actor_id,actor_name,created_at) VALUES (?,?,'percent',?,?,?,?,?)").bind(owner.businessId,technicianId,previous ? String(previous.commission_percent) : null,String(percent),owner.id,owner.name,now()).run();
+    return true;
+    });
+    return changed ? json({ok:true,percent}) : json({error:'No encontramos ese técnico en tu negocio.'},404);
   }
   if (data.action === 'save-employee-salary') {
     const owner = await current(request); if (!owner || owner.role !== 'owner') return json({ error: 'Solo el propietario puede configurar sueldos.' }, 403);
@@ -1266,7 +1309,7 @@ export async function POST(request: Request) {
       const finalTotal = Number(order.final_total || 0);
       const deliveredPartsCost = Number(order.parts_cost || 0);
       if (status === 'Entregado' && finalTotal <= 0) return { error: 'Registra el valor final de la reparación antes de entregar.', status: 409 };
-      const deliveryTechnician=status==='Entregado'&&order.technician_user_id?await db.prepare(`SELECT e.id,e.name,c.commission_percent FROM pos_employees e JOIN pos_service_technician_commissions c ON c.technician_id=e.id AND c.business_id=e.business_id WHERE e.business_id=? AND e.id=? AND e.is_technician=1 AND e.active=1`).bind(actor.businessId,order.technician_user_id).first<any>():null;
+      const deliveryTechnician=status==='Entregado'&&order.technician_user_id?await db.prepare(`SELECT e.id,e.name,c.commission_percent,COALESCE((SELECT commission_mode FROM pos_service_settings WHERE business_id=e.business_id),'net_parts') AS commission_mode FROM pos_employees e JOIN pos_service_technician_commissions c ON c.technician_id=e.id AND c.business_id=e.business_id WHERE e.business_id=? AND e.id=? AND e.is_technician=1 AND e.active=1`).bind(actor.businessId,order.technician_user_id).first<any>():null;
       if(status==='Entregado'&&!deliveryTechnician)return { error: 'La reparación debe ser tomada por un técnico con porcentaje personalizado antes de entregarla.', status: 409 };
       const recipient=String(data.deliveryRecipient||'').trim(), recipientDocument=String(data.deliveryDocument||'').trim(), deliveryNotes=String(data.deliveryNotes||'').trim();
       if (status === 'Entregado' && !recipient) return { error: 'Registra quién recibe el equipo para completar la salida.', status: 400 };
@@ -1278,7 +1321,7 @@ export async function POST(request: Request) {
       if(status==='Entregado'&&outstanding>0&&!shift)return { error: 'Abre la caja antes de entregar para registrar automáticamente el pago.', status: 409 };
       const updates:any[]=[db.prepare("UPDATE pos_service_orders SET status=?,updated_at=?,delivered_at=CASE WHEN ?='Entregado' THEN ? ELSE delivered_at END,final_total=CASE WHEN ?='Entregado' THEN ? ELSE final_total END,parts_cost=CASE WHEN ?='Entregado' THEN ? ELSE parts_cost END,delivery_recipient=CASE WHEN ?='Entregado' THEN ? ELSE delivery_recipient END,delivery_document=CASE WHEN ?='Entregado' THEN ? ELSE delivery_document END,delivery_notes=CASE WHEN ?='Entregado' THEN ? ELSE delivery_notes END WHERE business_id=? AND id=?").bind(status,changedAt,status,changedAt,status,finalTotal,status,deliveredPartsCost,status,recipient,status,recipientDocument,status,deliveryNotes,actor.businessId,id),db.prepare("INSERT INTO pos_service_order_events (business_id,order_id,event_type,from_status,to_status,note,actor_name,created_at) VALUES (?,?,'Cambio de estado',?,?,?,?,?)").bind(actor.businessId,id,order.status,status,note,actor.name,changedAt)];
       if(status==='Entregado') updates.push(db.prepare("INSERT INTO pos_service_order_events (business_id,order_id,event_type,note,actor_name,created_at) VALUES (?,?,'Salida / entrega',?,?,?)").bind(actor.businessId,id,`Equipo entregado a ${recipient}${recipientDocument?` · Documento: ${recipientDocument}`:''}${deliveryNotes?` · ${deliveryNotes}`:''}.`,actor.name,changedAt));
-      if(status==='Entregado'&&deliveryTechnician&&!['pending','paid'].includes(order.commission_status)){const percent=Number(deliveryTechnician.commission_percent);const base=Math.max(0,finalTotal-deliveredPartsCost),commission=Math.round(base*percent/100);updates.push(db.prepare("UPDATE pos_service_orders SET commission_percent=?,commission_base=?,commission_amount=?,commission_status='pending',commission_settled_at=? WHERE business_id=? AND id=?").bind(percent,base,commission,changedAt,actor.businessId,id),db.prepare("INSERT INTO pos_service_order_events (business_id,order_id,event_type,note,actor_name,created_at) VALUES (?,?,'Liquidación',?,?,?)").bind(actor.businessId,id,`Comisión de ${deliveryTechnician.name}: ${cop(commission)} (${percent}% de ${cop(base)}).`,actor.name,changedAt));}
+      if(status==='Entregado'&&deliveryTechnician&&!['pending','paid'].includes(order.commission_status)){const percent=Number(deliveryTechnician.commission_percent);const base=Math.max(0,finalTotal-(deliveryTechnician.commission_mode==='net' ? 0 : deliveredPartsCost)),commission=Math.round(base*percent/100);updates.push(db.prepare("UPDATE pos_service_orders SET commission_percent=?,commission_base=?,commission_amount=?,commission_mode=?,commission_status='pending',commission_settled_at=? WHERE business_id=? AND id=?").bind(percent,base,commission,deliveryTechnician.commission_mode,changedAt,actor.businessId,id),db.prepare("INSERT INTO pos_service_order_events (business_id,order_id,event_type,note,actor_name,created_at) VALUES (?,?,'Liquidación',?,?,?)").bind(actor.businessId,id,`Comisión de ${deliveryTechnician.name}: ${cop(commission)} (${percent}% de ${cop(base)}).`,actor.name,changedAt));}
       if(status==='Entregado'&&outstanding>0){const column=paymentMethod==='Efectivo'?'repair_cash_income':paymentMethod==='Tarjeta'?'repair_card_income':'repair_transfer_income';updates.push(db.prepare('INSERT INTO pos_service_payments (business_id,order_id,shift_id,kind,payment_method,amount,actor_name,created_at) VALUES (?,?,?,?,?,?,?,?)').bind(actor.businessId,id,shift.id,'Saldo',paymentMethod,outstanding,actor.name,changedAt),db.prepare(`UPDATE pos_cash_shifts SET ${column}=${column}+? WHERE business_id=? AND id=?`).bind(outstanding,actor.businessId,shift.id),db.prepare("INSERT INTO pos_service_order_events (business_id,order_id,event_type,note,actor_name,created_at) VALUES (?,?,'Pago automático',?,?,?)").bind(actor.businessId,id,`Pago automático de ${cop(outstanding)} mediante ${paymentMethod} al entregar.`,actor.name,changedAt));}
       await db.batch(updates);
       if (actor.role === 'worker' && ['Cancelado','Sin reparación'].includes(status)) await db.prepare('INSERT INTO pos_notifications (business_id,type,severity,message,actor_name,entity_type,entity_id,details,created_at) VALUES (?,?,?,?,?,?,?,?,?)').bind(actor.businessId,'Orden de servicio','critical',`${actor.name} cambió ${order.order_number} a ${status}.`,actor.name,'orden de servicio',order.order_number,JSON.stringify({ estado:status,motivo:note }),changedAt).run();
@@ -1294,7 +1337,9 @@ export async function POST(request: Request) {
       const locked = await db.prepare("SELECT id FROM pos_service_orders WHERE business_id=? AND id=? FOR UPDATE").bind(owner.businessId,orderId).first();
       if (!locked) return json({error:"No encontramos esa orden."},404);
       if(await db.prepare('SELECT id FROM pos_technician_settlement_items WHERE business_id=? AND order_id=?').bind(owner.businessId,orderId).first()) return json({error:'Registra el pago desde Pago de técnicos para conservar su liquidación.'},409);
-      const order=await db.prepare("SELECT order_number,technician_name,commission_amount,commission_status FROM pos_service_orders WHERE business_id=? AND id=?").bind(owner.businessId,orderId).first<any>(); if(!order)return json({error:'No encontramos esa orden.'},404); if(order.commission_status!=='pending')return json({error:'Esta comisión no está pendiente.'},409);
+      const order=await db.prepare("SELECT order_number,technician_name,commission_amount,commission_status,status,final_total FROM pos_service_orders WHERE business_id=? AND id=?").bind(owner.businessId,orderId).first<any>(); if(!order)return json({error:'No encontramos esa orden.'},404); if(order.commission_status!=='pending')return json({error:'Esta comisión no está pendiente.'},409);
+      const payments = await db.prepare('SELECT COALESCE(SUM(amount),0) AS total FROM pos_service_payments WHERE business_id=? AND order_id=?').bind(owner.businessId,orderId).first<any>();
+      if (order.status !== 'Entregado' || Number(payments?.total || 0) < Number(order.final_total || 0)) return json({error:'La reparación todavía no está entregada y cobrada.'},409);
       const shift=await db.prepare("SELECT * FROM pos_cash_shifts WHERE business_id=? AND status='open' ORDER BY id DESC LIMIT 1 FOR UPDATE").bind(owner.businessId).first<any>(); if(!shift)return json({error:'Abre la caja para registrar el pago de la comisión.'},409); const paidAt=now(),amount=Number(order.commission_amount||0),reason=`Comisión ${order.order_number} · ${order.technician_name}`;
       if (amount > expectedCash(shift)) return json({error:"No hay suficiente efectivo para pagar la comisión."},409);
       await db.batch([db.prepare("UPDATE pos_service_orders SET commission_status='paid',commission_paid_at=?,commission_paid_by_name=?,updated_at=? WHERE business_id=? AND id=?").bind(paidAt,owner.name,paidAt,owner.businessId,orderId),db.prepare("INSERT INTO pos_cash_movements (business_id,shift_id,type,amount,reason,actor_name,created_at) VALUES (? ,?,'out',?,?,?,?)").bind(owner.businessId,shift.id,amount,reason,owner.name,paidAt),db.prepare("UPDATE pos_cash_shifts SET cash_outs=cash_outs+? WHERE business_id=? AND id=?").bind(amount,owner.businessId,shift.id),db.prepare("INSERT INTO pos_service_order_events (business_id,order_id,event_type,note,actor_name,created_at) VALUES (?,?,'Pago de comisión',?,?,?)").bind(owner.businessId,orderId,`${cop(amount)} pagados a ${order.technician_name}.`,owner.name,paidAt)]);
@@ -1336,7 +1381,7 @@ export async function POST(request: Request) {
     if (!/^[a-zA-Z0-9-]{16,80}$/.test(requestRef) || reason.length > 500) return json({error:'Referencia o motivo de devolución inválido.'},400);
     if (!Number.isSafeInteger(orderId) || orderId < 1 || !Number.isSafeInteger(amount) || amount <= 0 || !breakdown || !reason) return json({ error: 'Completa orden, valor, medio de devolución y motivo.' }, 400);
     const result = await env.DB.transaction(async db => {
-      const order = await db.prepare(`SELECT o.id,o.order_number,o.status,o.commission_status,o.commission_base,o.commission_percent,o.commission_amount,o.final_total,o.parts_cost,COALESCE((SELECT SUM(amount) FROM pos_service_payments p WHERE p.business_id=o.business_id AND p.order_id=o.id),0) AS paid_total,
+      const order = await db.prepare(`SELECT o.id,o.order_number,o.status,o.commission_status,o.commission_base,o.commission_mode,o.commission_percent,o.commission_amount,o.final_total,o.parts_cost,COALESCE((SELECT SUM(amount) FROM pos_service_payments p WHERE p.business_id=o.business_id AND p.order_id=o.id),0) AS paid_total,
         COALESCE((SELECT SUM(CASE WHEN r.compensates_id IS NULL THEN r.amount ELSE -r.amount END) FROM pos_returns r WHERE r.business_id=o.business_id AND r.source_type='service_order' AND r.source_id=o.id::text),0) AS returned_total FROM pos_service_orders o WHERE o.business_id=? AND o.id=? FOR UPDATE`).bind(actor.businessId,orderId).first<any>();
       if (!order) return { error: 'No encontramos esa orden.', status: 404 };
       const previous = await db.prepare("SELECT * FROM pos_returns WHERE business_id=? AND source_type='service_order' AND source_id=? AND request_ref=?").bind(actor.businessId,String(order.id),requestRef).first<any>();
@@ -1361,7 +1406,7 @@ export async function POST(request: Request) {
         db.prepare("INSERT INTO pos_service_order_events (business_id,order_id,event_type,from_status,to_status,note,actor_name,created_at) VALUES (?,?,'Devolución',?,?,?,?,?)").bind(actor.businessId,order.id,order.status,order.status,`Devolución de ${cop(amount)} por ${method}. Motivo: ${reason}`,actor.name,createdAt),
       ];
       if (['pending','paid'].includes(order.commission_status) && order.commission_percent != null) {
-        const grossBase = Math.max(0,Number(order.final_total || 0) - Number(order.parts_cost || 0));
+        const grossBase = Math.max(0,Number(order.final_total || 0) - (order.commission_mode==='net' ? 0 : Number(order.parts_cost || 0)));
         const percent = Number(order.commission_percent);
         const afterRefund = Math.max(0,grossBase - Number(order.returned_total) - amount);
         const recalculated = Math.round(afterRefund * percent / 100);
@@ -1502,7 +1547,7 @@ export async function POST(request: Request) {
         const balance = await db.prepare("SELECT COALESCE(SUM(CASE WHEN compensates_id IS NULL THEN amount ELSE -amount END),0) AS total FROM pos_returns WHERE business_id=? AND source_type='service_order' AND source_id=?").bind(actor.businessId,original.source_id).first<any>();
         let detail = 'Compensación #'+inserted.id+' de devolución #'+id+' · '+reason;
         if (['pending','paid'].includes(order.commission_status) && order.commission_percent != null) {
-          const base = Math.max(0,Number(order.final_total)-Number(order.parts_cost)-Number(balance.total));
+          const base = Math.max(0,Number(order.final_total)-(order.commission_mode==='net' ? 0 : Number(order.parts_cost))-Number(balance.total));
           const adjusted = Math.round(base*Number(order.commission_percent)/100);
           if (order.commission_status==='pending') await db.batch([
             db.prepare('UPDATE pos_service_orders SET commission_base=?,commission_amount=? WHERE business_id=? AND id=?').bind(base,adjusted,actor.businessId,order.id),
