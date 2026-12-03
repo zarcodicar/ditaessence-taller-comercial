@@ -1,0 +1,95 @@
+.calendar {
+  --day-size: 2.25rem;
+  box-sizing: border-box;
+  width: min(100%, 18rem);
+  margin-top: .45rem;
+  padding: .65rem;
+  border: 1px solid #354052;
+  border-radius: .75rem;
+  background: #141922;
+  color: #edf2f8;
+  color-scheme: dark;
+}
+
+.calendar :global(.rdp-months) { position: relative; }
+.calendar :global(.rdp-month_caption) {
+  display: grid;
+  min-height: 2rem;
+  margin-bottom: .3rem;
+  padding-inline: 2rem;
+  place-items: center;
+  font-size: .88rem;
+  font-weight: 750;
+  text-align: center;
+}
+.calendar :global(.rdp-nav) {
+  position: absolute;
+  inset: 0 0 auto;
+  display: flex;
+  justify-content: space-between;
+  pointer-events: none;
+}
+
+.calendar button {
+  display: grid;
+  place-items: center;
+  margin: 0;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: .45rem;
+  background: transparent;
+  color: inherit;
+  box-shadow: none;
+  font: inherit;
+  line-height: 1;
+  cursor: pointer;
+}
+.calendar button:hover { background: #222b38; }
+.calendar button:focus-visible { outline: 2px solid #b7c5d6; outline-offset: -2px; }
+.calendar :global(.rdp-nav) button {
+  width: 1.95rem;
+  height: 1.95rem;
+  background: #252d3a;
+  pointer-events: auto;
+}
+.calendar :global(.rdp-nav) button:hover { background: #303b4d; }
+.calendar :global(.rdp-nav) button[aria-disabled=true] { opacity: .45; cursor: default; }
+.calendar :global(.rdp-chevron) { width: .85rem; height: .85rem; fill: currentColor; }
+
+.calendar table {
+  width: 100%;
+  min-width: 0;
+  table-layout: fixed;
+  border-collapse: separate;
+  border-spacing: 0;
+  background: transparent;
+}
+.calendar :is(th, td) {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  text-align: center;
+}
+.calendar th {
+  height: 1.55rem;
+  color: #acb7c6;
+  font-size: .68rem;
+  font-weight: 650;
+}
+.calendar td { font-size: .81rem; }
+.calendar td button {
+  width: 100%;
+  max-width: var(--day-size);
+  aspect-ratio: 1;
+  margin-inline: auto;
+}
+.calendar :global(.rdp-outside) button { color: #8391a5; }
+.calendar :global(.rdp-today):not(:global(.rdp-selected)) button { border-color: #69788b; }
+.calendar :global(.rdp-selected) button {
+  background: #b6f000;
+  color: #131b10;
+  font-weight: 800;
+}
+
+:global(.service-intake-redesign .intake-schedule):has(> .calendar) { grid-column: 1 / -1; }

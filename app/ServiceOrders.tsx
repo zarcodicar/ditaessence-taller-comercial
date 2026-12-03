@@ -19,7 +19,8 @@ import {
 } from 'lucide-react';
 import { SERVICE_TIME_ZONE, serviceDay, serviceDayOffset, serviceInstant, serviceDateTimeInput } from './service-time';
 import { es } from 'date-fns/locale';
-import { Calendar } from '@/components/ui/calendar';
+import { DayPicker } from 'react-day-picker';
+import calendarStyles from './intake-calendar.module.css';
 import { Button } from '@/components/ui/button';
 import { Switch } from "@/components/ui/switch";
 import { ReceptionPhotos, SavedServicePhotos } from './ServicePhotos';
@@ -1354,7 +1355,7 @@ function ModernDateTimeField({ value, onChange }: { value: string; onChange: (va
       <button type="button" aria-expanded={calendarOpen} onClick={() => setCalendarOpen(open => !open)}><CalendarDays aria-hidden /> Calendario</button>
     </div>
     {day && <small className="intake-date-label">{new Intl.DateTimeFormat('es-CO', {dateStyle:'full', timeZone: SERVICE_TIME_ZONE}).format(serviceInstant(day + 'T12:00'))} · Hora de Colombia</small>}
-    {calendarOpen && <Calendar className="intake-calendar" locale={es} mode="single" today={calendarDay(today)} defaultMonth={calendarDay(day || today)} selected={day ? calendarDay(day) : undefined} onSelect={date => choose(date ? calendarKey(date) : '')} />}
+    {calendarOpen && <DayPicker className={calendarStyles.calendar} locale={es} showOutsideDays mode="single" today={calendarDay(today)} defaultMonth={calendarDay(day || today)} selected={day ? calendarDay(day) : undefined} onSelect={date => choose(date ? calendarKey(date) : '')} />}
     {day && <div className="intake-clock">
       <IntakeTimeNumber label="Hora" value={hour12} min={1} max={12} onChange={next => setTime(next, minute, pm)} />
       <IntakeTimeNumber label="Minutos" value={Number(minute)} min={0} max={59} onChange={next => setTime(hour12, String(next).padStart(2, '0'), pm)} />

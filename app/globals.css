@@ -1173,14 +1173,6 @@ main.min-h-screen :is(.pos-search,.sales-search,.inventory-search,.inventory-for
 .intake-date-quick svg { width: .9rem; height: .9rem; }
 .intake-date-label { display: block; margin-top: .4rem; color: #c6d2e3; }
 .intake-clock { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: .4rem; margin-top: .45rem; }
-.service-intake-redesign .intake-calendar { margin-top: .45rem; border: 1px solid #465163; border-radius: .65rem; background: #10141b; color: #f8fafc; }
-.service-view .service-intake-redesign .intake-calendar button[data-slot=button] {
-  background: transparent !important; border-color: transparent !important; color: #e7eef7 !important; box-shadow: none !important;
-}
-.service-view .service-intake-redesign .intake-calendar button[data-slot=button]:hover { background: #303b4d !important; }
-.service-view .service-intake-redesign .intake-calendar button[data-selected-single=true] {
-  background: #b6f000 !important; color: #111827 !important;
-}
 .intake-balance { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .3rem; border-radius: .6rem; padding: .5rem .65rem; background: #25351a; color: #e5ffb0; font-size: .8rem; }
 .intake-photo-heading { display: flex; justify-content: space-between; gap: .5rem; color: #dbe2ea; font-size: .78rem; }
 .intake-photo-actions { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .35rem; }
@@ -1201,17 +1193,6 @@ main.min-h-screen :is(.pos-search,.sales-search,.inventory-search,.inventory-for
   .service-intake-redesign > footer { padding: .65rem; }
 }
 
-.service-intake-redesign .intake-calendar {
-  width: min(100%, 18rem);
-  --cell-size: clamp(1.65rem, 7vw, 2rem);
-}
-.intake-calendar .rdp-month_grid { width: 100%; table-layout: fixed; }
-.intake-calendar :is(.rdp-weekdays, .rdp-week) { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
-.intake-calendar :is(.rdp-weekday, .rdp-day) { min-width: 0; width: auto; text-align: center; }
-.service-view .service-intake-redesign .intake-calendar .rdp-day button[data-slot=button] { min-width: 0; }
-.service-view .service-intake-redesign .intake-calendar .rdp-outside button[data-slot=button]:not([data-selected-single=true]) { color: #8b99ac !important; }
-.service-view .service-intake-redesign .intake-calendar .rdp-today button[data-slot=button]:not([data-selected-single=true]) { border-color: #8b99ac !important; font-weight: 800; }
-.service-view .service-intake-redesign .intake-calendar button[data-selected-single=true] { background: #b6f000 !important; color: #111827 !important; }
 .intake-clock { grid-template-columns: minmax(0, 4.1rem) minmax(0, 4.1rem) auto; justify-content: start; }
 .intake-time-number { position: relative; min-width: 0; }
 .service-intake-redesign .intake-time-number input[type=number] { padding-right: 1.55rem; appearance: textfield; font-variant-numeric: tabular-nums; }
