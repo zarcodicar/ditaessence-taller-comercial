@@ -70,8 +70,7 @@ const emptyForm = {
   partsCost: '',
   finalTotal: '',
 };
-const ORDERS_CACHE = 'cellhouse-service-orders-v2',
-  ORDERS_QUEUE = 'cellhouse-service-orders-queue-v2';
+const ORDERS_QUEUE = 'cellhouse-service-orders-queue-v2';
 const local = <T,>(key: string, fallback: T): T => {
   try {
     return JSON.parse(localStorage.getItem(key) || '') as T;
@@ -103,6 +102,7 @@ export function ServiceOrders({
   initialSearch,
   storageScope,
   canCreate=true, canProcess=true, canChangeStatus=true, canTakePayment=true,
+  canSetValue=true, canRecordPartCosts=true, canFinalize=true, canDeliver=true,
   receiptSettings,
   onNotice,
   onCashShift,
@@ -114,6 +114,7 @@ export function ServiceOrders({
   initialSearch?: string;
   storageScope: string;
   canCreate?:boolean; canProcess?:boolean; canChangeStatus?:boolean; canTakePayment?:boolean;
+  canSetValue?:boolean; canRecordPartCosts?:boolean; canFinalize?:boolean; canDeliver?:boolean;
   receiptSettings: ReceiptSettings;
   onNotice: (text: string) => void;
   onCashShift: (shift: any) => void;
@@ -122,18 +123,11 @@ export function ServiceOrders({
   canManageStockParts?: boolean;
   onInventoryChanged?: (state: unknown) => void;
 }) {
-  const cacheKey = ORDERS_CACHE + ':' + storageScope;
   const queueKey = ORDERS_QUEUE + ':' + storageScope;
-  const cacheOrders = (list:any[]) => saveLocal(cacheKey,list.map(order=>({
-    id:order.id, order_number:order.order_number, customer_name:order.customer_name,
-    customer_phone:order.customer_phone, device_type:order.device_type, device_brand:order.device_brand,
-    device_model:order.device_model, status:order.status, created_at:order.created_at,
-  })));
+  const [legacyPending,setLegacyPending] = useState(0);
   const pendingReference = useRef(initialSearch);
   const [stockPartsOpen, setStockPartsOpen] = useState(false);
-  const [orders, setOrders] = useState<any[]>(() =>
-      typeof window === 'undefined' ? [] : local(cacheKey, []),
-    ),
+  const [orders, setOrders] = useState<any[]>([]),
     [search, setSearch] = useState(initialSearch || ''),
     [status, setStatus] = useState(''),
     [date, setDate] = useState(''),
@@ -171,7 +165,6 @@ export function ServiceOrders({
       const data: any = await response.json();
       if (!response.ok) throw new Error(data.error);
       setOrders(data.orders || []);
-      cacheOrders(data.orders || []);
       const referenced=(data.orders || []).find((item:any)=>pendingReference.current && item.order_number===pendingReference.current);
       if (referenced){pendingReference.current=undefined;setSelected(referenced);}
       else if (selected)
@@ -226,34 +219,9 @@ export function ServiceOrders({
       setSelected(createdOrder);
       if (createdOrder && form.printReceipt) setAutoPrintOrderId(Number(createdOrder.id));
     } catch (error: any) {
-      if (!form.devicePassword && (!navigator.onLine || String(error.message).includes('fetch'))) {
-        const queued = [...local<any[]>(queueKey, []), payload];
-        saveLocal(queueKey, queued);
-        const temporary = {
-          id: -Date.now(),
-          order_number: `PEND-${queued.length}`,
-          customer_name: form.customerName,
-          customer_phone: form.customerPhone,
-          device_brand: form.deviceBrand,
-          device_model: form.deviceModel,
-          reported_issue: form.reportedIssue,
-          status: 'Pendiente de sincronizar',
-          device_type: form.deviceType,
-          paid_total: 0,
-          estimated_total: Number(form.estimatedTotal || 0),
-          created_at: new Date().toISOString(),
-          events: [],
-          payments: [],
-        };
-        const next = [temporary, ...orders];
-        setOrders(next);
-        cacheOrders(next);
-        setCreating(false);
-        setForm(emptyForm);
-        onNotice(
-          'Orden guardada sin conexión. Se sincronizará al recuperar internet.',
-        );
-      } else setFormError(error.message || "No se pudo guardar la orden.");
+      setFormError(!navigator.onLine || error instanceof TypeError
+        ? 'No se pudo confirmar la orden. Restablece la conexión y vuelve a intentar.'
+        : error.message || 'No se pudo guardar la orden.');
     } finally {
       creatingRequest.current = false;
       setBusy(false);
@@ -268,22 +236,32 @@ export function ServiceOrders({
     return () => window.clearTimeout(timer);
   }, [selected, autoPrintOrderId]);
   useEffect(() => {
+    let syncing=false;
     const sync = async () => {
       const queued = local<any[]>(queueKey, []);
-      if (!navigator.onLine || !queued.length) return;
+      if (!Array.isArray(queued) || !queued.length || syncing) return;
+      setLegacyPending(queued.length);
+      if (!navigator.onLine || !canCreate) return;
+      syncing=true;
       try {
-        for (const item of queued) await api(item);
-        saveLocal(queueKey, []);
-        onNotice(
-          `${queued.length} orden${queued.length === 1 ? '' : 'es'} de servicio sincronizada${queued.length === 1 ? '' : 's'}.`,
-        );
-        await load();
-      } catch {}
+        const acknowledged=new Set<string>();
+        for (const item of queued) {
+          if (item?.action!=='create-service-order' || typeof item.clientId!=='string' || !item.clientId || item.devicePassword || Number(item.initialPayment || 0)!==0 || Number(item.partsCost || 0)!==0 || Number(item.finalTotal || 0)!==0) continue;
+          try { await api(item); acknowledged.add(item.clientId); } catch { /* Se conserva para revisión o reintento. */ }
+        }
+        if (acknowledged.size) {
+          const remaining=local<any[]>(queueKey, []).filter(item=>!acknowledged.has(item?.clientId));
+          saveLocal(queueKey,remaining);
+          setLegacyPending(remaining.length);
+          onNotice('Se sincronizaron las recepciones antiguas confirmadas por el servidor.');
+          await load();
+        }
+      } finally { syncing=false; }
     };
     window.addEventListener('online', sync);
     void sync();
     return () => window.removeEventListener('online', sync);
-  }, []);
+  }, [queueKey,canCreate]);
   const updateStatus = async (next: string, note = '', delivery: any = {}) => {
     if (!selected || next === selected.status) return;
     const selectedId = Number(selected.id);
@@ -535,6 +513,7 @@ export function ServiceOrders({
         </div>
         <Button className="service-main-action" disabled={!canCreate} onClick={openCreate}><Plus /> Nueva orden</Button>
       </header>
+      {legacyPending>0 && <p role="status" className="service-form-error">{legacyPending===1?'Una recepción anterior requiere revisión o sincronización.':`${legacyPending} recepciones anteriores requieren revisión o sincronización.`} Las operaciones con abono se conservan en este navegador para que el propietario las revise con el turno correspondiente.</p>}
       <div className="service-metrics">
         <article>
           <b>{orders.length}</b>
@@ -688,6 +667,7 @@ export function ServiceOrders({
       {creating && (
         <ServiceForm
           canTakePayment={canTakePayment}
+          canSetValue={canSetValue}
           form={form}
           setForm={setForm}
           orders={orders}
@@ -709,6 +689,7 @@ export function ServiceOrders({
       {statusModal && selected && (
         <StatusModal
           isOwner={isOwner}
+          canTakePayment={canTakePayment}
           status={statusModal}
           order={selected}
           close={() => setStatusModal('')}
@@ -719,6 +700,9 @@ export function ServiceOrders({
       {processModal && selected && (
         <ProcessModal
           order={selected}
+          canSetValue={canSetValue}
+          canRecordPartCosts={canRecordPartCosts}
+          canFinalize={canFinalize}
           technicians={technicians}
           supplierValues={rememberedSupplierValues(orders)}
           close={() => setProcessModal(false)}
@@ -736,7 +720,9 @@ export function ServiceOrders({
           onRescheduled={() => void load()}
           receiptSettings={receiptSettings}
           close={() => { setSelected(null); setStockPartsOpen(false); }}
-          requestStatus={canChangeStatus ? setStatusModal : undefined}
+          requestStatus={canChangeStatus || canDeliver ? setStatusModal : undefined}
+          canChangeStatus={canChangeStatus}
+          canDeliver={canDeliver}
           openPayment={canTakePayment ? ()=>setPaymentModal(true) : undefined}
           openProcess={canProcess ? ()=>setProcessModal(true) : undefined}
           openStockParts={canManageStockParts ? () => setStockPartsOpen(true) : undefined}
@@ -841,10 +827,12 @@ export function ServiceOrderExit({
   receiptSettings,
   onNotice,
   onCashShift,
+  canTakePayment,
 }: {
   receiptSettings: ReceiptSettings;
   onNotice: (text: string) => void;
   onCashShift: (shift: any) => void;
+  canTakePayment: boolean;
 }) {
   const [orders, setOrders] = useState<any[]>([]);
   const [lookupOpen, setLookupOpen] = useState(false);
@@ -909,7 +897,7 @@ export function ServiceOrderExit({
       <section className="pos-service-exit">
         <div>
           <span><LogOut /> Entrega de equipos</span>
-          <small>Busca una orden lista, registra el pago y entrégala al cliente.</small>
+          <small>{canTakePayment ? 'Busca una orden lista, registra el pago y entrégala al cliente.' : 'Busca una orden lista y pagada para entregarla al cliente.'}</small>
         </div>
         <Button variant="secondary" className="pos-deliver-order" onClick={() => void open()}>
           <LogOut /> Entregar orden
@@ -930,6 +918,7 @@ export function ServiceOrderExit({
       {confirming && selected && (
         <StatusModal
           isOwner={false}
+          canTakePayment={canTakePayment}
           status="Entregado"
           order={selected}
           close={() => setConfirming(false)}
@@ -1225,7 +1214,7 @@ function IntakeCustomerSearch({ select }: { select: (customer: IntakeCustomer) =
   </div>;
 }
 
-function ServiceForm({ canTakePayment=true, form, setForm, orders, close, save, busy, formError, clearFormError }: any) {
+function ServiceForm({ canTakePayment=true, canSetValue=true, form, setForm, orders, close, save, busy, formError, clearFormError }: any) {
   const brands = useMemo(() => rememberedDeviceValues(orders, 'device_brand'), [orders]);
   const models = useMemo(() => rememberedDeviceValues(orders, 'device_model'), [orders]);
   const [showKey, setShowKey] = useState(false);
@@ -1299,7 +1288,7 @@ function ServiceForm({ canTakePayment=true, form, setForm, orders, close, save, 
           </section>
           <section className="intake-block">
             <h4><Banknote /> Valores y recepción</h4>
-            {moneyField('estimatedTotal','Valor estimado', 'Por cotizar')}
+            {canSetValue && moneyField('estimatedTotal','Valor estimado', 'Por cotizar')}
             {canTakePayment && moneyField('initialPayment','Abono inicial', 'Opcional')}
             {canTakePayment && Number(form.initialPayment) > 0 && <label>Medio de pago<select value={form.initialPaymentMethod || 'Efectivo'} onChange={event => update({initialPaymentMethod: event.target.value})}>
               <option>Efectivo</option><option>Tarjeta</option><option>Transferencia</option>
@@ -1464,7 +1453,7 @@ function PaymentModal({ order, close, save, busy }: any) {
   );
 }
 
-function StatusModal({ status, order, close, save, busy, isOwner = false }: any) {
+function StatusModal({ status, order, close, save, busy, isOwner = false, canTakePayment=true }: any) {
   const [commissionPercent, setLivePercent] = useState<number | null>(null),
     [commissionError, setCommissionError] = useState('');
   useEffect(() => {
@@ -1618,7 +1607,8 @@ function StatusModal({ status, order, close, save, busy, isOwner = false }: any)
                   </b>
                 </div>
               </details>}
-              {balanceToCollect > 0 && <label>
+              {balanceToCollect > 0 && !canTakePayment && <p role="status">Una cuenta autorizada debe registrar el saldo antes de entregar el equipo.</p>}
+              {balanceToCollect > 0 && canTakePayment && <label>
                 Medio de pago del saldo a cobrar
                 <select
                   value={paymentMethod}
@@ -1685,6 +1675,7 @@ function StatusModal({ status, order, close, save, busy, isOwner = false }: any)
                 (!recipient.trim() ||
                   !order.technician_user_id ||
                   finalValue <= 0 ||
+                  (balanceToCollect > 0 && !canTakePayment) ||
                   commissionPercent === null))
             }
             onClick={() =>
@@ -1706,7 +1697,7 @@ function StatusModal({ status, order, close, save, busy, isOwner = false }: any)
   );
 }
 
-function ProcessModal({ order, technicians, supplierValues, close, save, busy }: any) {
+function ProcessModal({ order, technicians, supplierValues, close, save, busy, canSetValue, canRecordPartCosts, canFinalize }: any) {
   const [technicianId, setTechnicianId] = useState(
       String(order.technician_user_id || ''),
     ),
@@ -1771,6 +1762,7 @@ function ProcessModal({ order, technicians, supplierValues, close, save, busy }:
             Valor final de la reparación
             <input
               autoFocus
+              readOnly={!canSetValue}
               inputMode="numeric"
               value={moneyInput(finalTotal)}
               onChange={(e) =>
@@ -1779,10 +1771,10 @@ function ProcessModal({ order, technicians, supplierValues, close, save, busy }:
               placeholder="Ej. 250000"
             />
             <small>
-              Reemplaza el estimado cuando ya conozcas el valor real.
+              {canSetValue ? 'Reemplaza el estimado cuando ya conozcas el valor real.' : 'Una cuenta autorizada puede registrar el valor final.'}
             </small>
           </label>
-          <div className="service-parts-editor service-wide">
+          {canRecordPartCosts && <div className="service-parts-editor service-wide">
             <div className="service-parts-heading">
               <span>
                 <b>Costos de la reparación</b>
@@ -1800,7 +1792,7 @@ function ProcessModal({ order, technicians, supplierValues, close, save, busy }:
               </div>
             ))}
             <button type="button" className="service-add-part" onClick={() => setPartItems((items) => [...items, { amount: '', paymentMethod: 'Efectivo', supplier: '', note: '' }])}><Plus /> Agregar costo</button>
-          </div>
+          </div>}
           <label className="service-wide">
             Diagnóstico
             <textarea
@@ -1839,7 +1831,7 @@ function ProcessModal({ order, technicians, supplierValues, close, save, busy }:
               busy ||
               !technicianId ||
               (!diagnosis.trim() && !technicalReport.trim()) ||
-              Number(finalTotal) <= 0
+              (canFinalize && Number(finalTotal) <= 0)
             }
             onClick={() =>
               save({
@@ -1847,13 +1839,13 @@ function ProcessModal({ order, technicians, supplierValues, close, save, busy }:
                 diagnosis,
                 technicalReport,
                 partsUsed,
-                finalTotal,
-                parts: partItems,
-                markReady: true,
+                ...(canSetValue ? {finalTotal:Number(finalTotal)} : {}),
+                ...(canRecordPartCosts ? {parts:partItems} : {}),
+                markReady: canFinalize,
               })
             }
           >
-            {busy ? 'Guardando…' : 'Tomar orden y dejar lista'}
+            {busy ? 'Guardando…' : canFinalize ? 'Tomar orden y dejar lista' : 'Guardar proceso técnico'}
           </Button>
         </footer>
       </section>
@@ -1866,6 +1858,8 @@ function ServiceDetail({
   receiptSettings,
   close,
   requestStatus,
+  canChangeStatus = true,
+  canDeliver = true,
   openPayment,
   openProcess,
   openStockParts,
@@ -1880,7 +1874,7 @@ function ServiceDetail({
     total = Number(order.final_total || order.estimated_total || 0),
     balance = Math.max(0, total - paid),
     closed = CLOSED_STATUSES.includes(order.status),
-    administrativeStatuses = SERVICE_STATUSES;
+    administrativeStatuses = SERVICE_STATUSES.filter(status => status===order.status || (status==='Entregado' ? canDeliver : status!=='Reparado / listo para entregar' && canChangeStatus));
   return (
     <div
       className="service-modal-backdrop"

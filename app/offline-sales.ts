@@ -3,6 +3,11 @@ export type PendingSale = {
   clientId: string;
   shiftId: number;
   offline: boolean;
+  terminalId?: string;
+  terminalSecret?: string;
+  catalogVersion?: string;
+  sequence?: number;
+  occurredAt?: string;
   sale: {
     clientId: string;
     actorUserId: number;

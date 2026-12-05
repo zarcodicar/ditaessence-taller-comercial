@@ -4,6 +4,7 @@ type SwitchProps = {
   checked: boolean;
   onCheckedChange: (checked: boolean) => void;
   disabled?: boolean;
+  "aria-label"?: string;
   "aria-labelledby"?: string;
   "aria-describedby"?: string;
 };

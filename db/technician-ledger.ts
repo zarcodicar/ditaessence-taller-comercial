@@ -77,7 +77,7 @@ export async function createSettlement(db:any, data:any, actor:any) {
       if(await tx.prepare('SELECT id FROM pos_technician_settlement_items WHERE business_id=? AND order_id=?').bind(businessId,order.id).first()) throw new Error('Una orden ya está liquidada. Actualiza la lista.');
     }
     const total=rows.results.reduce((sum:number,o:any)=>sum+Number(o.commission_amount),0),at=new Date().toISOString();
-    const shift=method==='Efectivo'?await tx.prepare("SELECT * FROM pos_cash_shifts WHERE business_id=? AND status='open' ORDER BY id DESC LIMIT 1 FOR UPDATE").bind(businessId).first():null;
+    const shift=method==='Efectivo'?await tx.prepare("SELECT * FROM pos_cash_shifts WHERE business_id=? AND status='open' AND parked_at IS NULL AND reconciliation_started_at IS NULL ORDER BY id DESC LIMIT 1 FOR UPDATE").bind(businessId).first():null;
     if(method==='Efectivo'&&!shift) throw new Error('Abre caja antes de liquidar en efectivo.');
     if(shift && total>availableCash(shift)) throw new Error('No hay suficiente efectivo en caja.');
     const created=await tx.prepare(`INSERT INTO pos_technician_settlements (business_id,technician_id,technician_name,total,note,created_at,created_by,paid_at,paid_by,payment_method,shift_id) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING id`).bind(businessId,technicianId,rows.results[0].technician_name,total,String(data.note||'').slice(0,2000),at,actor.name,at,actor.name,method,shift?.id||null).run();
@@ -103,7 +103,7 @@ export async function paySettlements(db:any, data:any, actor:any) {
     const rows=await tx.prepare(`SELECT * FROM pos_technician_settlements WHERE business_id=? AND id IN (${selected.map(()=>'?').join(',')}) ORDER BY id FOR UPDATE`).bind(businessId,...selected).all();
     if(rows.results.length!==selected.length || rows.results.some((s:any)=>s.paid_at)) throw new Error('Alguna liquidación ya fue pagada o no existe. Actualiza la lista.');
     if(new Set(rows.results.map((s:any)=>Number(s.technician_id))).size!==1) throw new Error('Selecciona liquidaciones de un solo técnico.');
-    const shift=method==='Efectivo'?await tx.prepare("SELECT * FROM pos_cash_shifts WHERE business_id=? AND status='open' ORDER BY id DESC LIMIT 1 FOR UPDATE").bind(businessId).first():null;
+    const shift=method==='Efectivo'?await tx.prepare("SELECT * FROM pos_cash_shifts WHERE business_id=? AND status='open' AND parked_at IS NULL AND reconciliation_started_at IS NULL ORDER BY id DESC LIMIT 1 FOR UPDATE").bind(businessId).first():null;
     if(method==='Efectivo'&&!shift) throw new Error('Abre caja antes de pagar en efectivo.');
     const at=new Date().toISOString(),total=rows.results.reduce((sum:number,s:any)=>sum+Number(s.total),0);
     if(shift && total>availableCash(shift)) throw new Error('No hay suficiente efectivo en caja.');
@@ -133,7 +133,7 @@ export async function compensateSettlement(db:any, data:any, actor:any) {
     if(!['Efectivo','Transferencia'].includes(settlement.payment_method)) throw new Error('El medio histórico requiere revisión contable.');
     const total=Number(settlement.total);
     if(!Number.isSafeInteger(total)||total<=0) throw new Error('El importe histórico requiere revisión contable.');
-    const shift=settlement.payment_method==='Efectivo'?await tx.prepare("SELECT id FROM pos_cash_shifts WHERE business_id=? AND status='open' ORDER BY id DESC LIMIT 1 FOR UPDATE").bind(actor.businessId).first():null;
+    const shift=settlement.payment_method==='Efectivo'?await tx.prepare("SELECT id FROM pos_cash_shifts WHERE business_id=? AND status='open' AND parked_at IS NULL AND reconciliation_started_at IS NULL ORDER BY id DESC LIMIT 1 FOR UPDATE").bind(actor.businessId).first():null;
     if(settlement.payment_method==='Efectivo'&&!shift) throw new Error('Abre caja antes de registrar el efectivo recuperado.');
     const at=new Date().toISOString();
     const correction=await tx.prepare('INSERT INTO pos_technician_settlement_compensations (business_id,settlement_id,amount,payment_method,reason,actor_id,actor_name,shift_id,created_at) VALUES (?,?,?,?,?,?,?,?,?) RETURNING id').bind(actor.businessId,id,total,settlement.payment_method,reason,actor.id,actor.name,shift?.id || null,at).first();

@@ -1,5 +1,5 @@
 'use client';
-import { allowsOperation, editablePermissions, dependentPermissions, missingPermissionParent, operationPermissions, accessVersion, type OperationPermission } from './operation-permissions';
+import { allowsOperation, editablePermissions, dependentPermissions, missingPermissionParent, accessVersion, type OperationPermission } from './operation-permissions';
 import './permissions.css';
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -17,6 +17,9 @@ import { TechSidebar } from "./TechSidebar";
 import "./tech-sidebar.css";
 import { PwaInstallButton } from './PwaInstall';
 import { forgetConfirmedSale, pendingSalesFor, retainPendingSale, saleQueueKey, tracksSaleQueue, type PendingSale as OfflineSale, type PendingSaleLine } from './offline-sales';
+import { freezeTerminal, grantAvailable, installTerminalGrant, offlineStoreEvent, queueTerminalSale, readOfflineTerminal, resolveTerminalSale, terminalIdentity, terminalProducts, withTerminalLock, type TerminalGrant } from './offline-terminal-store';
+import { serviceDay } from './service-time';
+import './offline-terminal.css';
 import { demoDocumentEmail, demoDocumentPhone, isTechDemoDocument, showTechDemoContactNotice, useTechDemoPrivacy } from './demo-privacy';
 import { TECH_DEMO_CONTACT_NOTICE, TECH_DEMO_STAMP } from './demo-catalog';
 import { maySeeCost, publicFinancialFields } from './financial-visibility';
@@ -26,7 +29,7 @@ import { ReturnsAdjustments } from './ReturnsAdjustments';
 import { DEFAULT_RECEIPT_SETTINGS, receiptSettings as normalizeReceiptSettings, type ReceiptSettings } from './receipt-settings';
 
 type Product = { id: number; name: string; sku: string; barcode?: string; price: number; cost?: number; valuationRef?: string; stock: number; min: number; category: string; image?: string; archivedAt?: string; usage?: "both" | "sale" | "repair" };
-type SaleSyncReply = { error?: string; businessState?: { synced: { clientId: string }[]; sales: { clientId: string }[]; products: Product[]; updatedAt?: string }; syncedSales?: { clientId: string }[]; cashShift?: unknown };
+type SaleSyncReply = { error?: string; code?: string; rejected?: { clientId: string }; reviewPending?: boolean; businessState?: { synced: { clientId: string }[]; sales: { clientId: string }[]; products: Product[]; updatedAt?: string }; syncedSales?: { clientId: string }[]; cashShift?: unknown };
 type Permission = OperationPermission | typeof accessVersion | 'Aplicar descuentos en ventas' | 'Punto de venta' | 'Inventario' | 'Recibir mercancía' | 'Ajustar existencias' | 'Archivar productos' | 'Consultar movimientos de inventario' | 'Importar inventario' | 'Exportar inventario' | 'Editar costos y precios' | 'Editar productos' | 'Gestionar repuestos de inventario' | 'Caja y movimientos' | 'Ventas' | 'Anular ventas' | 'Órdenes de servicio' | 'Devoluciones y ajustes' | 'Registrar devoluciones' | 'Reportes' | 'Exportar reportes' | 'Ver costos y márgenes' | 'Ver indicadores financieros';
 type Repair = { id: string; customer: string; phone: string; device: string; problem: string; tech: string; status: 'Recibido' | 'Diagnóstico' | 'En reparación' | 'Listo'; total: number; deposit: number };
 
@@ -40,6 +43,9 @@ const OFFLINE_SALES = 'cellhouse-offline-sales-v2';
 const PENDING_LOGOUT = 'cellhouse-offline-logout-v2';
 const connectionRequest = (path: string, options: RequestInit = {}) => fetch(path,{...options, cache:'no-store', signal:AbortSignal.timeout(7000)});
 const sendLogout = () => connectionRequest('/api/auth',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'logout'})});
+const sendTerminalAction = (action: string, details: Record<string, unknown>) => connectionRequest('/api/auth', {
+  method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, ...details }),
+});
 const sendSales = (sales: OfflineSale[]) => connectionRequest('/api/auth',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'sync-sales',sales})});
 
 function purgeLegacyStorage() {
@@ -61,7 +67,7 @@ function purgeLegacyStorage() {
       }
       window.localStorage.removeItem(key);
     }
-    for (const key of keys.filter(key=>key.startsWith('cellhouse-offline-snapshot-v1:') || key === 'cellhouse-service-orders-v1')) window.localStorage.removeItem(key);
+    for (const key of keys.filter(key=>key.startsWith('cellhouse-offline-snapshot-v1:') || key.startsWith('cellhouse-service-orders-v2:') || key === 'cellhouse-service-orders-v1')) window.localStorage.removeItem(key);
   } catch { /* Se vuelve a intentar al abrir la aplicación. */ }
 }
 const scopedStorageKey = (key: string) => {
@@ -132,6 +138,10 @@ export default function Home() {
   const [online, setOnline] = useState(() => typeof navigator === 'undefined' || navigator.onLine);
   const [pendingSales, setPendingSales] = useState<OfflineSale[]>([]);
   const [syncStatus, setSyncStatus] = useState<'idle' | 'running' | 'error'>('idle');
+  const [offlineTerminal, setOfflineTerminal] = useState<Awaited<ReturnType<typeof readOfflineTerminal>>>(null);
+  const [preparingTerminal, setPreparingTerminal] = useState(false);
+  const [syncRetry, setSyncRetry] = useState(0);
+  const terminalRequest = useRef(false);
   const checkoutSending = useRef(false);
   const activeQueue = useRef('');
   activeQueue.current = account ? saleQueueKey(account) : '';
@@ -253,9 +263,9 @@ export default function Home() {
       saveLocal(scopedStorageKey(OFFLINE_SNAPSHOT),null);
       return;
     }
-    const offlineProducts = products.map(product => ({ ...publicFinancialFields(product,false,false), image: '' }));
+    const offlineProducts = products.map(({ valuationRef: _reference, ...product }) => ({ ...publicFinancialFields(product,false,false), image: '' }));
     const offlineAccount = { id:account.id, businessId:account.businessId, name:account.name, demo:account.demo, role:'worker', offlineOnly:true, permissions:['Punto de venta'] };
-    const offlineShift = cashShift ? { id:cashShift.id, status:cashShift.status, opened_at:cashShift.opened_at } : null;
+    const offlineShift = cashShift ? { id:cashShift.id, status:cashShift.status, opened_at:cashShift.opened_at, reconciliationStartedAt:cashShift.reconciliationStartedAt, parked_at:cashShift.parked_at } : null;
     saveLocal(scopedStorageKey(OFFLINE_SNAPSHOT), { account:offlineAccount, validUntil:Date.now()+12*60*60*1000, cashShift:offlineShift, products:offlineProducts, categories, categoryPrefs, receiptSettings });
   }, [account, businessReady, cashShift, categories, categoryPrefs, online, pendingSales.length, products, receiptSettings]);
   useEffect(() => {
@@ -318,49 +328,153 @@ export default function Home() {
     window.addEventListener('storage',syncQueue);
     return () => window.removeEventListener('storage',syncQueue);
   }, [account]);
+  const queueScope = account ? saleQueueKey(account) : '';
   useEffect(() => {
-    if (!businessReady || !account || !onlineSession || !pendingSales.length) return;
-    const key=saleQueueKey(account);
+    setOfflineTerminal(null);
+    if (!queueScope || account?.demo) return;
+    let alive = true;
+    const refresh = () => {
+      void readOfflineTerminal(queueScope).then(value => { if (alive) setOfflineTerminal(value); }).catch(() => {});
+    };
+    const storage = (event: StorageEvent) => { if (event.key === offlineStoreEvent) refresh(); };
+    refresh();
+    window.addEventListener(offlineStoreEvent, refresh);
+    window.addEventListener('storage', storage);
+    return () => { alive = false; window.removeEventListener(offlineStoreEvent, refresh); window.removeEventListener('storage', storage); };
+  }, [queueScope, account?.demo]);
+
+  useEffect(() => {
+    if (!businessReady || !queueScope || !onlineSession || (!pendingSales.length && !offlineTerminal?.sales.length)) return;
     const sync = async () => {
-      if (syncingSales.current || checkoutSending.current || activeQueue.current!==key) return;
+      if (syncingSales.current || checkoutSending.current || activeQueue.current !== queueScope) return;
       syncingSales.current = true;
       setSyncStatus('running');
-      let confirmed=0;
-      let issue='';
-      let disconnected=false;
+      let confirmed = 0;
+      let rejected = 0;
+      let issue = '';
+      let disconnected = false;
       try {
-        for (const entry of pendingSalesFor(key).slice(0,20)) {
-          if (activeQueue.current!==key) break;
-          const response=await sendSales([entry]);
-          if (response.status>=500) { disconnected=true; break; }
-          const data=await response.json() as SaleSyncReply;
-          if (!response.ok || !data.businessState?.synced?.some(sale=>sale.clientId===entry.clientId)) {
-            issue ||= data.error || 'El servidor no confirmó la referencia de la operación.';
-            if (response.status===401 || response.status===403) break;
+        const terminal = account.demo ? null : await readOfflineTerminal(queueScope).catch(() => null);
+        const entries = [...pendingSalesFor(queueScope), ...(terminal?.sales ?? [])];
+        for (const entry of entries.slice(0, 20)) {
+          if (activeQueue.current !== queueScope) break;
+          const submitted = entry.terminalId ? { ...entry, terminalSecret: terminal?.terminalSecret } : entry;
+          const response = await sendSales([submitted]);
+          if (response.status >= 500) { disconnected = true; break; }
+          const data = await response.json() as SaleSyncReply;
+          const authorizedForSales = account.role === 'owner' || account.permissions?.includes('Punto de venta');
+          if (entry.terminalId && (data.code === 'OFFLINE_SESSION_REVOKED' || (!authorizedForSales && response.status === 403))) {
+            const reviewResponse = await sendTerminalAction('offline-terminal-review', { entry: submitted });
+            if (reviewResponse.ok) {
+              const resolution = await reviewResponse.json() as { clientId: string; outcome: 'applied' | 'rejected' | 'review' };
+              if (resolution.clientId === entry.clientId && resolution.outcome !== 'review') {
+                await resolveTerminalSale(queueScope, entry.clientId, resolution.outcome === 'applied');
+                if (resolution.outcome === 'applied') confirmed++;
+                else rejected++;
+                continue;
+              }
+              issue = 'La operación quedó en revisión del propietario. La sesión que autorizó el cobro terminó o cambió de permisos.';
+              break;
+            }
+          }
+          if (entry.terminalId && data.rejected?.clientId === entry.clientId) {
+            await resolveTerminalSale(queueScope, entry.clientId, false);
+            rejected++;
             continue;
           }
-          forgetConfirmedSale(key,entry.clientId);
+          if (!response.ok || !data.businessState?.synced?.some(sale => sale.clientId === entry.clientId)) {
+            issue ||= data.error || 'El servidor no confirmó la referencia de la operación.';
+            if (entry.terminalId || response.status === 401 || response.status === 403) break;
+            continue;
+          }
+          if (entry.terminalId) await resolveTerminalSale(queueScope, entry.clientId, true);
+          else forgetConfirmedSale(queueScope, entry.clientId);
           confirmed++;
-          if (activeQueue.current!==key) break;
+          if (activeQueue.current !== queueScope) break;
           applyBusinessState(data.businessState);
           setCashShift(data.cashShift || null);
         }
-      } catch { disconnected=true; }
+      } catch { disconnected = true; }
       finally {
-        syncingSales.current=false;
-        if (activeQueue.current===key) {
-          setPendingSales(pendingSalesFor(key));
+        syncingSales.current = false;
+        if (activeQueue.current === queueScope) {
+          setPendingSales(pendingSalesFor(queueScope));
           setSyncStatus(issue || disconnected ? 'error' : 'idle');
           if (disconnected) setOnline(false);
-          if (issue) setNotice(`${issue} Se conserva en este dispositivo. Consulta al responsable antes de cobrarla nuevamente.`);
-          else if (confirmed) setNotice(confirmed===1 ? 'Se confirmó una venta pendiente.' : `Se confirmaron ${confirmed} ventas pendientes.`);
+          if (issue) setNotice(issue + ' La operación sigue guardada en este dispositivo. Evita repetir el pago.');
+          else if (rejected) setNotice('Caja rechazó una operación pendiente. Consulta el expediente de conciliación.');
+          else if (confirmed) setNotice(confirmed === 1 ? 'Se confirmó una venta pendiente.' : 'Se confirmaron ' + confirmed + ' ventas pendientes.');
         }
       }
     };
     void sync();
     const retry = window.setInterval(() => void sync(), 30000);
     return () => window.clearInterval(retry);
-  }, [account, businessReady, onlineSession, pendingSales.length]);
+  }, [account, businessReady, onlineSession, queueScope, offlineTerminal?.sales.length, pendingSales.length, syncRetry]);
+
+  useEffect(() => {
+    const grant = offlineTerminal?.grant;
+    if (!onlineSession || !queueScope || !grant || account?.demo) return;
+    let alive = true;
+    const check = async () => {
+      if (terminalRequest.current || !alive || activeQueue.current !== queueScope) return;
+      terminalRequest.current = true;
+      try {
+        const terminal = await readOfflineTerminal(queueScope);
+        if (!terminal?.grant || terminal.grant.shiftId !== grant.shiftId) return;
+        const identity = { terminalId: terminal.terminalId, terminalSecret: terminal.terminalSecret, shiftId: grant.shiftId };
+        const response = await sendTerminalAction('offline-terminal-status', identity);
+        if (!response.ok || !alive || activeQueue.current !== queueScope) return;
+        const status = await response.json() as { state: string };
+        if (!['reconciling', 'parked', 'reconciled', 'closed'].includes(status.state)) return;
+        const frozen = await freezeTerminal(queueScope, grant.shiftId);
+        if (status.state === 'reconciled' || status.state === 'closed' || frozen.sales.length || pendingSalesFor(queueScope).some(entry => entry.shiftId === grant.shiftId)) return;
+        await sendTerminalAction('offline-terminal-drain', { ...identity, lastSequence: frozen.lastSequence });
+      } catch { /* La terminal se conserva para el próximo intento de conciliación. */ }
+      finally { terminalRequest.current = false; }
+    };
+    void check();
+    const timer = window.setInterval(() => { if (document.visibilityState === 'visible') void check(); }, cashShift?.reconciliationStartedAt ? 4000 : 10000);
+    return () => { alive = false; window.clearInterval(timer); };
+  }, [account?.demo, onlineSession, queueScope, offlineTerminal?.grant?.shiftId, offlineTerminal?.sales.length, pendingSales.length, cashShift?.reconciliationStartedAt]);
+
+  async function prepareOfflineTerminal() {
+    if (terminalRequest.current || !queueScope || !cashShift || !onlineSession || account?.demo) return;
+    terminalRequest.current = true;
+    setPreparingTerminal(true);
+    try {
+      await withTerminalLock(queueScope, async () => {
+        const identity = await terminalIdentity(queueScope);
+        if (identity.sales.length || pendingSalesFor(queueScope).length) throw new Error('Sincroniza las ventas pendientes antes de actualizar la autorización.');
+        if (identity.grant && identity.grant.shiftId !== Number(cashShift.id)) {
+          const previous = { terminalId: identity.terminalId, terminalSecret: identity.terminalSecret, shiftId: identity.grant.shiftId };
+          const response = await sendTerminalAction('offline-terminal-status', previous);
+          if (!response.ok) throw new Error('No se pudo verificar la conciliación del turno anterior de esta terminal.');
+          const status = await response.json() as { state: string };
+          if (status.state !== 'closed' && status.state !== 'reconciled') {
+            throw new Error('Termina de conciliar el turno anterior de esta terminal antes de prepararla para otro turno.');
+          }
+        }
+        const response = await sendTerminalAction('offline-terminal-authorize', {
+          terminalId: identity.terminalId, terminalSecret: identity.terminalSecret, lastSequence: identity.grant?.shiftId === Number(cashShift.id) ? identity.lastSequence : 0,
+          shiftId: Number(cashShift.id), label: 'Terminal de ' + account.name,
+        });
+        if (!response.ok) {
+          const result = await response.json() as { error?: string };
+          throw new Error(result.error || 'No se pudo preparar la terminal.');
+        }
+        await installTerminalGrant(queueScope, await response.json() as TerminalGrant);
+        void navigator.storage?.persist?.().catch(() => {});
+      });
+      setNotice('Terminal autorizada para registrar ventas de mercancía sin conexión en este turno.');
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'No se pudo preparar la terminal.');
+    } finally {
+      terminalRequest.current = false;
+      setPreparingTerminal(false);
+    }
+  }
+
   useEffect(() => {
     if (!businessReady || !account || !online) return;
     const refresh = async () => {
@@ -390,6 +504,7 @@ export default function Home() {
           setCartPrices({});
           return;
         }
+        setCashShift(data.cashShift || null);
         const remoteUpdate = data.businessState?.updatedAt || '';
         const identityChanged = Number(data.user.id)!==Number(account.id) || Number(data.user.businessId)!==Number(account.businessId);
         const permissionsChanged = Boolean(account.offlineOnly) || data.user.role!==account.role || JSON.stringify(data.user.permissions)!==JSON.stringify(account.permissions);
@@ -419,7 +534,6 @@ export default function Home() {
         setCategories(categoryNames(loadedProducts, data.businessState.categories || []));
         setReceiptSettings(normalizeReceiptSettings(data.businessState.receiptSettings));
         lastSavedState.current = businessStateSignature(loadedProducts, data.businessState.sales || [], categoryNames(loadedProducts, data.businessState.categories || []), normalizeReceiptSettings(data.businessState.receiptSettings));
-        setCashShift(data.cashShift || null);
         setWorkers(data.workers || []);
         setNotificationCounts(data.notificationCounts || {unread:0,critical:0,warning:0});
       } catch { setOnline(false); }
@@ -430,12 +544,21 @@ export default function Home() {
     void refresh();
     return () => { window.clearInterval(interval); document.removeEventListener('visibilitychange', onVisible); };
   }, [account, businessReady, online, pendingSales.length]);
+  const terminalInScope = offlineTerminal?.scope === queueScope ? offlineTerminal : null;
+  const terminalPendingCount = terminalInScope?.sales.length || 0;
+  const pendingCount = pendingSales.length + terminalPendingCount;
+  const offlineGrant = terminalInScope?.grant;
+  const offlineAvailable = !onlineSession && !account?.demo && !cashShift?.parked_at && !cashShift?.reconciliationStartedAt && grantAvailable(terminalInScope, Number(cashShift?.id));
   const cashOpen = Boolean(cashShift);
+  const cashReconciling = Boolean(cashShift?.reconciliationStartedAt);
+  const posProducts: Product[] = onlineSession || !offlineAvailable ? products : terminalProducts(terminalInScope).map(product => ({
+    ...product, sku: product.sku || '', category: product.category || '', min: 0,
+  }));
   const todayLabel = new Intl.DateTimeFormat('es-CO', { weekday: 'long', day: 'numeric', month: 'long', timeZone: section === 'Órdenes de servicio' ? 'America/Bogota' : undefined }).format(new Date());
-  const lines = products.filter((p) => cart[p.id]);
+  const lines = posProducts.filter((p) => cart[p.id]);
   const total = useMemo(() => lines.reduce((sum, p) => sum + (cartPrices[p.id] ?? p.price) * cart[p.id], 0), [cart, cartPrices, lines]);
   const setQty = (id: number, qty: number) => {
-    const available = products.find(product => product.id === id)?.stock || 0;
+    const available = posProducts.find(product => product.id === id)?.stock || 0;
     setCart((old) => {
       const next = { ...old };
       if (qty <= 0) delete next[id]; else next[id] = Math.min(qty, available);
@@ -469,12 +592,14 @@ export default function Home() {
     setNotice('Venta anulada. Los ajustes quedaron registrados.');
   }
   const checkoutAttempt = useRef<{ key: string; id: string } | null>(null);
-  const addSale = async (payment = 'Efectivo', soldItems: PendingSaleLine[] = lines.map((p) => ({ id: p.id, name: p.name, qty: cart[p.id], price: cartPrices[p.id] ?? p.price, originalPrice: p.price, discount: Math.max(0, p.price - (cartPrices[p.id] ?? p.price)), isGift: (cartPrices[p.id] ?? p.price) === 0, valuationRef: p.valuationRef })), paymentBreakdown: Record<string, number> = { [payment]: total }, cashExchange?: { cashTendered: number; change: number }) => {
+  const addSale = async (payment = 'Efectivo', soldItems: PendingSaleLine[] = lines.map((p) => ({ id: p.id, name: p.name, qty: cart[p.id], price: cartPrices[p.id] ?? p.price, originalPrice: p.price, discount: Math.max(0, p.price - (cartPrices[p.id] ?? p.price)), isGift: (cartPrices[p.id] ?? p.price) === 0, valuationRef: p.valuationRef })), paymentBreakdown: Record<string, number> = { [payment]: total }, cashExchange?: { cashTendered: number; change: number }, manualPaymentConfirmed = false) => {
     if (!lines.length || checkoutSending.current) return false;
     if (!cashOpen) { setNotice('La caja está cerrada. Abre caja antes de registrar cualquier venta.'); return false; }
-    if (!onlineSession || !navigator.onLine) { setNotice('Conéctate con el servidor antes de recibir el pago. El carrito sigue disponible.'); return false; }
+    const offline = !onlineSession || !navigator.onLine;
+    if (offline && !offlineAvailable) { setNotice('Conéctate para autorizar esta terminal antes de recibir el pago.'); return false; }
+    if (!offline && cashReconciling) { setNotice('La caja está en conciliación. Los nuevos cobros están detenidos.'); return false; }
     const queue=saleQueueKey(account);
-    if ((pendingSalesFor(queue).length && syncStatus!=='error') || syncingSales.current) { setNotice('Espera la confirmación del cobro pendiente antes de iniciar otro.'); return false; }
+    if ((!offline && terminalPendingCount > 0) || (pendingSalesFor(queue).length && (offline || syncStatus!=='error')) || syncingSales.current) { setNotice('Espera la confirmación del cobro pendiente antes de iniciar otro.'); return false; }
     const serializedSale = soldItems.some(item => item.unitIdentifiers?.length);
     const saleMoment = new Date();
     const key = JSON.stringify([account?.id, cashShift.id, soldItems, paymentBreakdown, cashExchange]);
@@ -485,7 +610,27 @@ export default function Home() {
     const lastNumber = salesHistory.reduce((highest, sale) => Math.max(highest, Number(String(sale.number || '').replace(/\D/g, '')) || 0), 0);
     const sale = { clientId, actorUserId:Number(account.id), number: `V-${String(lastNumber + 1).padStart(5, '0')}`, createdAt: saleMoment.toISOString(), date: localDateKey(saleMoment), payment, paymentBreakdown, total, items: soldItems, actorName: account.name, ...cashExchange };
     const cashReceived = Number(paymentBreakdown.Efectivo || 0);
-    const entry: OfflineSale = { clientId, shiftId: Number(cashShift.id), offline: false, sale };
+    const entry: OfflineSale = { clientId, shiftId: Number(cashShift.id), offline, sale };
+    if (offline) {
+      const hasExternalMethod = Number(paymentBreakdown.Tarjeta || paymentBreakdown.Transferencia || 0) > 0;
+      if (serializedSale || (hasExternalMethod && !manualPaymentConfirmed)) return false;
+      checkoutSending.current = true;
+      try {
+        await queueTerminalSale(queue, { ...entry, sale: {
+          ...publicFinancialFields(sale, false, false), date: serviceDay(saleMoment),
+          paymentVerification: hasExternalMethod ? 'manual' : 'cash',
+        } });
+        if (activeQueue.current !== queue) return false;
+        checkoutAttempt.current = null;
+        setCart({});
+        setCartPrices({});
+        setNotice('Venta guardada en esta terminal. Recibirá un número de comprobante al sincronizar.');
+        return { pending: true };
+      } catch (error) {
+        setNotice(error instanceof Error ? error.message : 'El navegador no pudo guardar la venta. Revisa el carrito.');
+        return false;
+      } finally { checkoutSending.current = false; }
+    }
     try {
       // Se conserva la referencia antes de enviar el cobro. Para unidades identificadas
       // la recuperación consulta la confirmación previa sin guardar IMEI en el navegador.
@@ -537,9 +682,8 @@ export default function Home() {
   if (!authReady) return isDemo ? <main className="auth-shell demo-boot" aria-label="Abriendo demostración" /> : <main className="auth-shell"><div className="auth-card"><img className="auth-brand" src="/ditapos-logo-oficial.png" alt="DitaPOS" /><b>DitaPOS Tech</b><p>Preparando acceso seguro…</p></div></main>;
   if (!account) return <Login online={online} initialError={accessError} onLogin={(user, activeShift, sessionData) => { const loadedProducts = sessionData?.businessState?.products || []; const loadedSales = sessionData?.businessState?.sales || []; const loadedCategories = categoryNames(loadedProducts, sessionData?.businessState?.categories || []); const loadedSettings = normalizeReceiptSettings(sessionData?.businessState?.receiptSettings); serverUpdatedAt.current = sessionData?.businessState?.updatedAt || ''; lastSavedState.current = businessStateSignature(loadedProducts, loadedSales, loadedCategories, loadedSettings); setAccessError(''); saveLocal(PENDING_LOGOUT,false); setPendingSales(pendingSalesFor(saleQueueKey(user))); setAccount(user); setActiveRole(user.role === 'worker' ? 'worker' : 'owner'); setCashShift(activeShift || null); setWorkers(sessionData?.workers || []); setNotificationCounts({unread:0,critical:0,warning:0}); setProducts(loadedProducts); setSalesHistory(loadedSales); setCategories(loadedCategories); setCategoryPrefs(categoryDirectory(sessionData?.businessState?.categoryPreferences,[])); setReceiptSettings(loadedSettings); setBusinessReady(true); }} />;
   const workspaceSection=onlineSession ? section : 'Punto de venta';
-  const connectionLabel=!onlineSession ? 'Sin conexión' : syncStatus==='running' ? 'Sincronizando' : pendingSales.length && syncStatus==='error' ? 'Error de sincronización' : pendingSales.length ? 'Operaciones pendientes' : 'En línea';
-  const unconfirmedCheckout=Boolean(pendingSales.length && syncStatus!=='error');
-  const shiftPendingCount=pendingSales.filter(sale=>Number(sale.shiftId)===Number(cashShift?.id)).length;
+  const connectionLabel=!onlineSession ? 'Sin conexión' : syncStatus==='running' ? 'Sincronizando' : pendingCount && syncStatus==='error' ? 'Error de sincronización' : pendingCount ? 'Operaciones pendientes' : 'En línea';
+  const unconfirmedCheckout = terminalPendingCount > 0 || Boolean(pendingSales.length && syncStatus !== 'error');
   const logout = async () => { saveLocal(PENDING_LOGOUT,true); try { if ((await sendLogout()).ok) saveLocal(PENDING_LOGOUT,false); } catch { /* Se cierra en el servidor al volver a conectarse. */ } window.localStorage.removeItem(scopedStorageKey(OFFLINE_SNAPSHOT)); setPendingSales([]); setBusinessReady(false); setAccount(null); setProducts([]); setCategories([]); setCategoryPrefs({showQuick:true,categories:[]}); setReceiptSettings(DEFAULT_RECEIPT_SETTINGS); setSalesHistory([]); setCart({}); setCartPrices({}); };
   return <main className="app-shell min-h-screen bg-[#f5f7fa] text-slate-950">
     <TechSidebar items={visibleNav} current={workspaceSection} businessName={receiptSettings.businessName || 'Mi negocio'} owner={onlineSession && activeRole==='owner'} onSelect={selectSection} collapsed={sidebarCollapsed} onToggle={()=>{
@@ -551,10 +695,23 @@ export default function Home() {
       <button className="mobile-nav-backdrop" aria-label="Cerrar navegación" onClick={closeMobileNav} />
       <TechSidebar mobile items={visibleNav} current={workspaceSection} businessName={receiptSettings.businessName || 'Mi negocio'} owner={onlineSession && activeRole==='owner'} onSelect={label=>{selectSection(label);closeMobileNav();}} onClose={closeMobileNav} onLogout={()=>{setMobileNavOpen(false);void logout();}}/>
     </>}
-    <section className={`app-main tech-workspace ${sidebarCollapsed?"tech-workspace-wide":""}`}><header className="app-header flex h-20 items-center justify-between border-b border-slate-200 bg-white px-5 sm:px-8"><div className="flex min-w-0 gap-3"><Button ref={menuTrigger} aria-label="Abrir menú" aria-expanded={mobileNavOpen} aria-controls={mobileNavOpen?"tech-mobile-navigation":undefined} variant="ghost" size="icon" className="mobile-menu-button lg:hidden" onClick={() => setMobileNavOpen(true)}><Menu /></Button><div className="min-w-0"><p className="header-date text-xs capitalize text-slate-500">{todayLabel}</p><h1 className="truncate text-lg font-bold">{workspaceSection}</h1></div></div><div className="header-actions flex items-center gap-3 text-sm"><span role="status" aria-label={connectionLabel+(pendingSales.length ? ' · '+pendingSales.length+' pendientes' : '')} title={connectionLabel} className={`sync-status ${!onlineSession || syncStatus==='error' ? 'is-offline' : pendingSales.length ? 'is-pending' : 'is-online'}`}>{!onlineSession ? <WifiOff /> : <CloudUpload />}<b>{connectionLabel}</b>{pendingSales.length > 0 && <small>{pendingSales.length}</small>}</span><span className={`cash-status ${cashOpen ? 'is-open' : ''}`}>Caja · {cashOpen ? 'Abierta' : 'Cerrada'}</span><PwaInstallButton />{onlineSession && activeRole === 'owner' && <div className="notification-wrap"><NotificationBell pending={notificationCounts.unread} onOpen={() => selectSection('Notificaciones')} /></div>}<span className="hidden text-slate-400 md:block">{account.name}</span><button onClick={logout} className="desktop-logout rounded-md border border-slate-700 px-2 py-1 text-xs text-slate-300 hover:text-white">Salir</button><div className="account-avatar grid size-9 place-items-center rounded-full bg-slate-900 font-bold text-slate-100">{account.name.slice(0, 2).toUpperCase()}</div></div></header>
+    <section className={`app-main tech-workspace ${sidebarCollapsed?"tech-workspace-wide":""}`}><header className="app-header flex h-20 items-center justify-between border-b border-slate-200 bg-white px-5 sm:px-8"><div className="flex min-w-0 gap-3"><Button ref={menuTrigger} aria-label="Abrir menú" aria-expanded={mobileNavOpen} aria-controls={mobileNavOpen?"tech-mobile-navigation":undefined} variant="ghost" size="icon" className="mobile-menu-button lg:hidden" onClick={() => setMobileNavOpen(true)}><Menu /></Button><div className="min-w-0"><p className="header-date text-xs capitalize text-slate-500">{todayLabel}</p><h1 className="truncate text-lg font-bold">{workspaceSection}</h1></div></div><div className="header-actions flex items-center gap-3 text-sm"><span role="status" aria-label={connectionLabel+(pendingCount ? ' · '+pendingCount+' pendientes' : '')} title={connectionLabel} className={`sync-status ${!onlineSession || syncStatus==='error' ? 'is-offline' : pendingCount ? 'is-pending' : 'is-online'}`}>{!onlineSession ? <WifiOff /> : <CloudUpload />}<b>{connectionLabel}</b>{pendingCount > 0 && <small>{pendingCount}</small>}</span><span className={`cash-status ${cashOpen ? 'is-open' : ''}`}>Caja · {cashReconciling ? 'En conciliación' : cashOpen ? 'Abierta' : 'Cerrada'}</span><PwaInstallButton />{onlineSession && activeRole === 'owner' && <div className="notification-wrap"><NotificationBell pending={notificationCounts.unread} onOpen={() => selectSection('Notificaciones')} /></div>}<span className="hidden text-slate-400 md:block">{account.name}</span><button onClick={logout} className="desktop-logout rounded-md border border-slate-700 px-2 py-1 text-xs text-slate-300 hover:text-white">Salir</button><div className="account-avatar grid size-9 place-items-center rounded-full bg-slate-900 font-bold text-slate-100">{account.name.slice(0, 2).toUpperCase()}</div></div></header>
       <div className="app-content mx-auto max-w-[1600px] p-4 sm:p-6 xl:p-8">{notice && <div role="status" className="app-notice mb-5 flex items-center justify-between rounded-xl border border-lime-200 bg-lime-50 p-3 text-sm text-lime-800"><span><CheckCircle2 className="mr-2 inline size-4" />{notice}</span><button aria-label="Cerrar aviso" onClick={() => setNotice('')}><X className="size-4" /></button></div>}
         {pendingSales.length>0 && syncStatus==='error' && <p className="pos-cash-required workflow-inline" role="status">Hay operaciones pendientes en este equipo. Evita cobrar esos pagos nuevamente.</p>}
-        {workspaceSection === 'Punto de venta' && (activeRole==='owner' || currentWorkerPermissions.includes('Punto de venta')) && <PointOfSale canCheckout={onlineSession && !unconfirmedCheckout} checkoutMessage={unconfirmedCheckout ? 'Espera la confirmación de las operaciones pendientes antes de iniciar otro cobro.' : 'Puedes preparar el carrito. Conéctate con el servidor antes de recibir el pago.'} categoryPrefs={categoryDirectory(categoryPrefs,[...categories,...products.map(product=>product.category)])} canAdjustPrice={onlineSession && (!receiptSettings.restrictPriceEdits || activeRole==="owner" || currentWorkerPermissions.includes("Aplicar descuentos en ventas"))} canSeeCosts={onlineSession && maySeeCost(account)} onFirstProduct={onlineSession && (activeRole==='owner' || (currentWorkerPermissions.includes('Inventario') && currentWorkerPermissions.includes('Editar productos') && currentWorkerPermissions.includes('Editar costos y precios'))) ? () => { selectSection('Inventario'); setOpenProductOnEntry(true); } : undefined} onOpenCash={onlineSession && allowsOperation(account,'Abrir caja') ? () => { selectSection('Caja y movimientos'); requestAnimationFrame(() => document.querySelector<HTMLInputElement>('.cash-open input')?.focus()); } : undefined} receiptSettings={receiptSettings} cashOpen={cashOpen} products={products.filter((product: Product & { archivedAt?: string }) => !product.archivedAt && product.usage !== "repair")} cart={cart} cartPrices={cartPrices} setCartPrice={(id: number, price: number) => setCartPrices(old => ({ ...old, [id]: Math.max(0, Math.round(price) || 0) }))} total={total} search={search} setSearch={setSearch} add={(id: number) => setQty(id, (cart[id] || 0) + 1)} setQty={setQty} checkout={addSale} onNotice={setNotice} onCashShift={setCashShift} />}
+        {!account.demo && (pendingCount > 0 || (workspaceSection === 'Punto de venta' && cashOpen && (activeRole === 'owner' || currentWorkerPermissions.includes('Punto de venta')))) && (
+          <section className="tech-offline-status" aria-label="Ventas sin conexión">
+            <div><strong>{offlineAvailable ? 'Terminal operando sin conexión' : terminalInScope?.frozen && offlineGrant?.shiftId === Number(cashShift?.id) ? 'Terminal en conciliación' : 'Ventas sin conexión'}</strong>
+              <p>{pendingCount ? pendingCount + (pendingCount === 1 ? ' operación pendiente' : ' operaciones pendientes') :
+                offlineAvailable ? 'Mercancía por cantidad · La sincronización se realizará al reconectar.' :
+                offlineGrant?.shiftId === Number(cashShift?.id) && grantAvailable(terminalInScope, Number(cashShift?.id))
+                  ? 'Terminal preparada para este turno.' : 'Prepara el catálogo de este turno para operar durante una desconexión.'}</p>
+            </div>
+            {onlineSession && pendingCount > 0 && <Button type="button" variant="outline" disabled={syncStatus === 'running'} onClick={() => setSyncRetry(value => value + 1)}>Reintentar sincronización</Button>}
+            {onlineSession && workspaceSection === 'Punto de venta' && (activeRole === 'owner' || currentWorkerPermissions.includes('Punto de venta')) && cashOpen && !cashReconciling && !pendingCount && !(terminalInScope?.frozen && offlineGrant?.shiftId === Number(cashShift?.id)) &&
+              <Button type="button" variant="outline" disabled={preparingTerminal} onClick={() => void prepareOfflineTerminal()}>{preparingTerminal ? 'Preparando…' : grantAvailable(terminalInScope, Number(cashShift?.id)) ? 'Actualizar catálogo offline' : 'Preparar ventas sin conexión'}</Button>}
+          </section>
+        )}
+        {workspaceSection === 'Punto de venta' && (activeRole==='owner' || currentWorkerPermissions.includes('Punto de venta')) && <PointOfSale canDeliverService={onlineSession && allowsOperation(account,"Entregar equipos")} canTakeServicePayment={allowsOperation(account,"Registrar pagos de reparaciones")} canCheckout={onlineSession ? !unconfirmedCheckout && !cashReconciling : offlineAvailable && !pendingSales.length} offlineCheckout={offlineAvailable} checkoutMessage={cashReconciling ? 'La caja está en conciliación. Los nuevos cobros están detenidos.' : unconfirmedCheckout && onlineSession ? 'Espera la confirmación de las operaciones pendientes antes de iniciar otro cobro.' : 'Conéctate para preparar esta terminal antes de recibir el pago.'} categoryPrefs={categoryDirectory(categoryPrefs,[...categories,...products.map(product=>product.category)])} canAdjustPrice={onlineSession ? (!receiptSettings.restrictPriceEdits || activeRole==="owner" || currentWorkerPermissions.includes("Aplicar descuentos en ventas")) : offlineAvailable && !!offlineGrant?.policy.canDiscount} canSeeCosts={onlineSession && maySeeCost(account)} onFirstProduct={onlineSession && (activeRole==='owner' || (currentWorkerPermissions.includes('Inventario') && currentWorkerPermissions.includes('Editar productos') && currentWorkerPermissions.includes('Editar costos y precios'))) ? () => { selectSection('Inventario'); setOpenProductOnEntry(true); } : undefined} onOpenCash={onlineSession && allowsOperation(account,'Abrir caja') ? () => { selectSection('Caja y movimientos'); requestAnimationFrame(() => document.querySelector<HTMLInputElement>('.cash-open input')?.focus()); } : undefined} receiptSettings={offlineAvailable && offlineGrant ? { ...receiptSettings, ...offlineGrant.policy } : receiptSettings} cashOpen={cashOpen} products={posProducts.filter((product: Product & { archivedAt?: string }) => !product.archivedAt && product.usage !== "repair")} cart={cart} cartPrices={cartPrices} setCartPrice={(id: number, price: number) => setCartPrices(old => ({ ...old, [id]: Math.max(0, Math.round(price) || 0) }))} total={total} search={search} setSearch={setSearch} add={(id: number) => setQty(id, (cart[id] || 0) + 1)} setQty={setQty} checkout={addSale} onNotice={setNotice} onCashShift={setCashShift} />}
         {workspaceSection === 'Ventas' && <SalesHistory initialSale={notificationSource?.entity_id}
           sales={salesHistory}
           products={products}
@@ -575,9 +732,9 @@ export default function Home() {
           if (!response.ok || !result.businessState) throw new Error(result.error || "No fue posible guardar las unidades.");
           applyBusinessState(result.businessState);
         }} update={(product) => setProducts((old) => old.map((p) => p.id === product.id ? product : p))} remove={(id) => setProducts((old) => old.filter((p) => p.id !== id))} />}
-        {workspaceSection === 'Órdenes de servicio' && <ServiceOrders initialSearch={notificationSource?.entity_id} canCreate={allowsOperation(account,"Crear órdenes de servicio")} canProcess={allowsOperation(account,"Procesar reparaciones")} canChangeStatus={allowsOperation(account,"Cambiar estado de órdenes")} canTakePayment={allowsOperation(account,"Registrar pagos de reparaciones")} key={saleQueueKey(account)} storageScope={saleQueueKey(account)} inventoryProducts={products} canManageStockParts={online && (activeRole === 'owner' || currentWorkerPermissions.includes('Gestionar repuestos de inventario'))} onInventoryChanged={applyBusinessState} receiptSettings={receiptSettings} onNotice={setNotice} onCashShift={setCashShift} isOwner={activeRole === 'owner'} />}
+        {workspaceSection === 'Órdenes de servicio' && <ServiceOrders initialSearch={notificationSource?.entity_id} canCreate={allowsOperation(account,"Crear órdenes de servicio")} canProcess={allowsOperation(account,"Procesar reparaciones")} canChangeStatus={allowsOperation(account,"Cambiar estado de órdenes")} canTakePayment={allowsOperation(account,"Registrar pagos de reparaciones")} canSetValue={allowsOperation(account,"Definir valores de reparación")} canRecordPartCosts={allowsOperation(account,"Registrar repuestos comprados")} canFinalize={allowsOperation(account,"Finalizar reparaciones")} canDeliver={allowsOperation(account,"Entregar equipos")} key={saleQueueKey(account)} storageScope={saleQueueKey(account)} inventoryProducts={products} canManageStockParts={online && (activeRole === 'owner' || currentWorkerPermissions.includes('Gestionar repuestos de inventario'))} onInventoryChanged={applyBusinessState} receiptSettings={receiptSettings} onNotice={setNotice} onCashShift={setCashShift} isOwner={activeRole === 'owner'} />}
         {workspaceSection === 'Devoluciones y ajustes' && <ReturnsAdjustments initialReturnId={notificationSource?.entity_id} isOwner={activeRole === 'owner'} canRegister={activeRole === 'owner' || currentWorkerPermissions.includes('Registrar devoluciones')} receiptSettings={receiptSettings} onNotice={setNotice} onCashShift={setCashShift} onBusinessState={(state: any) => { if (state) applyBusinessState(state); }} />}
-        {onlineSession && <div className={workspaceSection === 'Caja y movimientos' ? '' : 'hidden'}><CashManagement notificationReference={notificationSource?.entity_id} notificationEntity={notificationSource?.entity_type} shift={cashShift} paper={receiptSettings.paper} canSeeFinancials={Boolean(cashShift && cashShift.opening_amount !== undefined)} canManageCash={activeRole === 'owner'} canOpen={allowsOperation(account,'Abrir caja')} canClose={!shiftPendingCount && allowsOperation(account,'Cerrar caja')} canRecordMovements={allowsOperation(account,'Registrar movimientos de caja')} onShiftChange={setCashShift} onNotice={setNotice} /></div>}
+        {onlineSession && <div className={workspaceSection === 'Caja y movimientos' ? '' : 'hidden'}><CashManagement notificationReference={notificationSource?.entity_id} notificationEntity={notificationSource?.entity_type} shift={cashShift} paper={receiptSettings.paper} canSeeFinancials={Boolean(cashShift && cashShift.opening_amount !== undefined)} canManageCash={activeRole === 'owner'} canOpen={allowsOperation(account,'Abrir caja')} canClose={allowsOperation(account,'Cerrar caja')} canRecordMovements={allowsOperation(account,'Registrar movimientos de caja')} onShiftChange={setCashShift} onNotice={setNotice} /></div>}
         {workspaceSection === 'Reportes' && <ReportsDashboard />}
         {workspaceSection === 'Pago de técnicos' && activeRole === 'owner' && <EmployeePayroll initialSettlementId={notificationSource?.entity_id} onNotice={setNotice} onCashShift={setCashShift} receiptSettings={receiptSettings} />}
         {workspaceSection === 'Notificaciones' && activeRole === 'owner' && <NotificationsCenter counts={notificationCounts} onCounts={setNotificationCounts} onPreferences={()=>{selectSection('Configuración');setNotificationPreferencesOpen(true);}} onSource={item=>{
@@ -636,7 +793,7 @@ function Login({ onLogin, initialError = '', online = true }: { online?: boolean
           {error && <p className="auth-error">{error}</p>}
           <Button disabled={busy} type="submit" className="auth-submit">{busy ? 'Validando…' : mode === 'setup' ? 'Activar y crear propietario' : 'Iniciar sesión'}</Button>
           {mode === 'login' && <button type="button" className="auth-recovery-toggle" onClick={() => setRecovering(value => !value)}>Olvidé mi contraseña o usuario</button>}
-          {recovering && <div className="auth-recovery-panel"><p>Te enviaremos al correo tu usuario y un código para cambiar la contraseña.</p><Field label="Correo registrado" value={recoveryEmail} onChange={setRecoveryEmail} placeholder="correo@negocio.com" type="email" /><Button type="button" disabled={busy} className="w-full" onClick={requestRecovery}>Enviar código</Button><Field label="Código recibido" value={recoveryCode} onChange={setRecoveryCode} placeholder="6 dígitos" /><NoAutofillField purpose="recovery-password" label="Nueva contraseña" value={recoveryPassword} onChange={setRecoveryPassword} placeholder="Mínimo 8 caracteres" type="password" /><Button type="button" disabled={busy} className="w-full" onClick={confirmRecovery}>Cambiar contraseña</Button>{recoveryMessage && <p className="auth-error">{recoveryMessage}</p>}</div>}
+          {recovering && <div className="auth-recovery-panel"><p>Te enviaremos al correo tu usuario y un código para cambiar la contraseña.</p><Field label="Correo registrado" value={recoveryEmail} onChange={setRecoveryEmail} placeholder="correo@negocio.com" type="email" /><Button type="button" disabled={busy} className="w-full" onClick={requestRecovery}>Enviar código</Button><Field label="Código recibido" value={recoveryCode} onChange={setRecoveryCode} placeholder="6 dígitos" /><NoAutofillField purpose="recovery-password" label="Nueva contraseña" value={recoveryPassword} onChange={setRecoveryPassword} placeholder="Mínimo 12 caracteres" type="password" /><Button type="button" disabled={busy} className="w-full" onClick={confirmRecovery}>Cambiar contraseña</Button>{recoveryMessage && <p className="auth-error">{recoveryMessage}</p>}</div>}
           <PwaInstallButton full />
           <div className="auth-security-foot"><span>♡ Seguridad SSL</span><span>☁ Sincronización en tiempo real</span></div>
         </>}
@@ -644,12 +801,10 @@ function Login({ onLogin, initialError = '', online = true }: { online?: boolean
     </section>
   </main>;
 }
-function Config2({ notice, workers, setWorkers }: any) {
+function Config2({ notice, setWorkers }: any) {
   const [form, setForm] = useState({ name: '', username: '', password: '', permissions: [accessVersion] as Permission[] }); const [saving, setSaving] = useState(false);
-  const options: { value: Permission; label: string; text: string }[] = [...operationPermissions.map(value=>({value,label:value,text:'Requiere acceso al módulo correspondiente'})),{value:'Aplicar descuentos en ventas',label:'Aplicar descuentos en ventas',text:'Aplica si el negocio exige autorización'}, { value: 'Punto de venta', label: 'Punto de venta', text: 'Escanear y cobrar' }, { value: 'Inventario', label: 'Inventario', text: 'Consultar productos y existencias' }, ...(['Editar productos','Editar costos y precios','Ajustar existencias','Archivar productos','Consultar movimientos de inventario','Importar inventario','Exportar inventario'] as Permission[]).map(value => ({value,label:value,text:'Permiso independiente de Inventario'})), { value: 'Recibir mercancía', label: 'Recibir mercancía', text: 'Registrar entradas de productos existentes desde Inventario' }, { value: 'Gestionar repuestos de inventario', label: 'Gestionar repuestos de inventario', text: 'Registrar consumos y retornos físicos desde Órdenes de servicio' }, { value: 'Caja y movimientos', label: 'Caja y movimientos', text: 'Abrir y cerrar su turno' }, { value: 'Ventas', label: 'Ventas', text: 'Consultar y exportar el historial' }, { value: 'Anular ventas', label: 'Anular ventas', text: 'Requiere acceso a Ventas. Registra anulaciones con motivo y trazabilidad.' }, { value: 'Órdenes de servicio', label: 'Órdenes de servicio', text: 'Recibir equipos, actualizar estados y registrar pagos' }, { value: 'Devoluciones y ajustes', label: 'Devoluciones y ajustes', text: 'Consultar devoluciones y comprobantes' }, { value: 'Registrar devoluciones', label: 'Registrar devoluciones', text: 'Registrar reintegros con los medios autorizados' }, { value: 'Reportes', label: 'Reportes', text: 'Ver resultados' }, { value: 'Exportar reportes', label: 'Exportar reportes', text: 'Descargar reportes con los datos autorizados' }, { value: 'Ver costos y márgenes', label: 'Ver costos y márgenes', text: 'Costo y margen por producto' }, { value: 'Ver indicadores financieros', label: 'Ver indicadores financieros', text: 'Capital y balances' }];
-  const toggle = (permission: Permission) => setForm(old => ({ ...old, permissions: old.permissions.includes(permission) ? dependentPermissions(old.permissions,permission) as Permission[] : [...old.permissions, permission] }));
   const create = async () => { setSaving(true); try { const response = await fetch('/api/auth', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'create-worker', ...form }) }); const data = await response.json(); if (!response.ok) throw new Error(data.error); setWorkers((old: any[]) => [...old, data.worker]); setForm({ name: '', username: '', password: '', permissions: [accessVersion] }); notice('Trabajador creado. Ya puede iniciar sesión con sus datos.'); } catch (reason: any) { notice(reason.message || 'No se pudo crear el trabajador.'); } finally { setSaving(false); } };
-  return <div className="settings-form"><Field label="Nombre del trabajador" value={form.name} onChange={name => setForm({ ...form, name })} placeholder="Ej. Valentina Pérez" autoComplete="off" /><NoAutofillField purpose="worker-user" label="Usuario" value={form.username} onChange={username => setForm({ ...form, username })} placeholder="Ej. valentina" /><NoAutofillField purpose="worker-password" label="Contraseña" value={form.password} onChange={password => setForm({ ...form, password })} placeholder="Mínimo 12 caracteres" type="password" /><label>Plantilla de permisos <select defaultValue="" onChange={event=>{const template=workerPermissionTemplates[event.target.value];if(template)setForm(old=>({...old,permissions:editablePermissions(template) as Permission[]}));}}><option value="">Personalizada</option>{Object.keys(workerPermissionTemplates).map(name=><option key={name}>{name}</option>)}</select></label><b className="settings-label">Permisos</b><p className="settings-help">Selecciona el acceso al módulo y las operaciones que puede realizar la cuenta.</p><div className="permissions-list">{options.map(option => <label key={option.value}><Switch disabled={Boolean(missingPermissionParent(option.value,form.permissions))} checked={form.permissions.includes(option.value)} onCheckedChange={() => toggle(option.value)} /><span><b>{option.label}</b><small>{option.text}</small></span></label>)}</div><Button disabled={saving} onClick={create} className="settings-save"><UsersRound />{saving ? 'Creando…' : 'Crear trabajador'}</Button></div>;
+  return <div className="settings-form"><Field label="Nombre del trabajador" value={form.name} onChange={name => setForm({ ...form, name })} placeholder="Ej. Valentina Pérez" autoComplete="off" /><NoAutofillField purpose="worker-user" label="Usuario" value={form.username} onChange={username => setForm({ ...form, username })} placeholder="Ej. valentina" /><NoAutofillField purpose="worker-password" label="Contraseña" value={form.password} onChange={password => setForm({ ...form, password })} placeholder="Mínimo 12 caracteres" type="password" /><WorkerPermissionControls permissions={form.permissions} onChange={permissions=>setForm(old=>({...old,permissions}))} /><Button disabled={saving} onClick={create} className="settings-save"><UsersRound />{saving ? 'Creando…' : 'Crear trabajador'}</Button></div>;
 }
 function Config3({ notice, workers, setWorkers }: any) {
   const [selected, setSelected] = useState<any>(null); const [permissions, setPermissions] = useState<Permission[]>([]); const [name, setName] = useState(''); const [username, setUsername] = useState(''); const [password, setPassword] = useState(''); const [saving, setSaving] = useState(false);
@@ -749,7 +904,7 @@ function ReceiptSettingsPanel({ value, onSave, notice, mode = "print" }: { mode?
 const workerPermissionTemplates: Record<string,Permission[]> = {
   Cajero:['Punto de venta','Caja y movimientos'],
   Vendedor:['Punto de venta','Ventas'],
-  Técnico:['Órdenes de servicio'],
+  Técnico:[accessVersion,'Órdenes de servicio','Procesar reparaciones','Finalizar reparaciones','Gestionar repuestos de inventario'],
   'Encargado de inventario':['Inventario','Consultar movimientos de inventario'],
   'Administrador limitado':['Punto de venta','Inventario','Ventas','Órdenes de servicio','Reportes'],
 };
@@ -808,11 +963,48 @@ const permissionGroups: [string, Permission[]][] = [
  ['Inventario',['Inventario','Editar productos','Editar costos y precios','Recibir mercancía','Ajustar existencias','Archivar productos','Consultar movimientos de inventario','Importar inventario','Exportar inventario']],
  ['Caja y movimientos',['Caja y movimientos','Abrir caja','Cerrar caja','Registrar movimientos de caja']],
  ['Ventas',['Ventas','Anular ventas']],
- ['Órdenes y servicio técnico',['Órdenes de servicio','Crear órdenes de servicio','Procesar reparaciones','Cambiar estado de órdenes','Registrar pagos de reparaciones','Gestionar repuestos de inventario']],
+ ['Órdenes y servicio técnico',['Órdenes de servicio','Crear órdenes de servicio','Procesar reparaciones','Definir valores de reparación','Registrar repuestos comprados','Gestionar repuestos de inventario','Cambiar estado de órdenes','Finalizar reparaciones','Entregar equipos','Registrar pagos de reparaciones']],
  ['Devoluciones',['Devoluciones y ajustes','Registrar devoluciones']],
  ['Reportes',['Reportes','Exportar reportes']],
  ['Datos financieros',['Ver costos y márgenes','Ver indicadores financieros']],
 ];
+
+const teamPermissionDescriptions: Partial<Record<Permission,string>> = {
+  'Órdenes de servicio':'Consulta órdenes, agenda y estado de los equipos.',
+  'Crear órdenes de servicio':'Registra la recepción de equipos y la fecha prometida.',
+  'Procesar reparaciones':'Asigna un técnico y guarda el diagnóstico y el trabajo realizado.',
+  'Definir valores de reparación':'Asigna el estimado al recibir un equipo o el valor definitivo al procesarlo.',
+  'Registrar repuestos comprados':'Registra los costos de compras específicas para la orden.',
+  'Gestionar repuestos de inventario':'Registra consumos y devoluciones físicas de piezas del inventario.',
+  'Cambiar estado de órdenes':'Actualiza el seguimiento de la orden.',
+  'Finalizar reparaciones':'Deja listo el equipo después de registrar el trabajo y el valor final.',
+  'Entregar equipos':'Registra la salida del equipo. Si queda saldo, requiere permiso para cobrarlo.',
+  'Registrar pagos de reparaciones':'Registra abonos y saldos de las reparaciones.',
+  'Registrar devoluciones':'Registra reembolsos, incluidos los asociados a garantías.',
+  'Editar costos y precios':'Permite ver y editar los costos y precios desde Inventario.',
+  'Ver costos y márgenes':'Permite consultar costos y rentabilidad en los módulos a los que tiene acceso.',
+  'Ver indicadores financieros':'Permite consultar indicadores financieros en los módulos autorizados.',
+};
+
+function WorkerPermissionControls({ permissions, onChange }: { permissions:Permission[]; onChange:(permissions:Permission[])=>void }) {
+  return <>
+    <label>Plantilla de permisos<select value="" onChange={event=>{
+      const template=workerPermissionTemplates[event.target.value];
+      if (template) onChange(editablePermissions(template) as Permission[]);
+    }}><option value="">Elegir perfil</option>{Object.keys(workerPermissionTemplates).map(name=><option key={name}>{name}</option>)}</select></label>
+    <p className="settings-help">Habilita el módulo y elige las operaciones que podrá realizar.</p>
+    <div className="settings-permission-groups">{permissionGroups.map(([name,group])=><details key={name} className="settings-disclosure">
+      <summary>{name} · {group.filter(right=>permissions.includes(right)).length}/{group.length}</summary>
+      <div className="permissions-list">{group.map(right=>{
+        const parent=missingPermissionParent(right,permissions);
+        return <label key={right}>
+          <Switch aria-label={right} disabled={Boolean(parent)} checked={permissions.includes(right)} onCheckedChange={checked=>onChange(checked?[...permissions,right]:dependentPermissions(permissions,right) as Permission[])} />
+          <span><b>{right}</b>{parent?<small>Requiere {parent}</small>:teamPermissionDescriptions[right]&&<small>{teamPermissionDescriptions[right]}</small>}</span>
+        </label>;
+      })}</div>
+    </details>)}</div>
+  </>;
+}
 
 function Config4({ initialSection, settingsStatus, account, setAccount, notice, workers, setWorkers, receiptSettings, setReceiptSettings }: any) {
   const sections = ['Mi negocio','Mi cuenta','Equipo y permisos','Punto de venta y caja','Servicio técnico','Comprobantes e impresión','Seguridad y respaldos','Preferencias de notificaciones'] as const;
@@ -827,8 +1019,8 @@ function Config4({ initialSection, settingsStatus, account, setAccount, notice, 
     return ()=>controller.abort();
   },[section]);
   const [worker, setWorker] = useState<any>(null); const [form, setForm] = useState({ name:'', username:'', password:'', permissions: [] as Permission[] }); const [saving, setSaving] = useState(false);
-  const rights: Permission[] = [...operationPermissions,'Punto de venta','Aplicar descuentos en ventas','Inventario','Recibir mercancía','Ajustar existencias','Archivar productos','Consultar movimientos de inventario','Importar inventario','Exportar inventario','Editar costos y precios','Editar productos','Gestionar repuestos de inventario','Caja y movimientos','Ventas','Anular ventas','Órdenes de servicio','Devoluciones y ajustes','Registrar devoluciones','Reportes','Exportar reportes','Ver costos y márgenes','Ver indicadores financieros']; const select = (item:any) => { setWorker(item); setForm({ name:item.name, username:item.username, password:'', permissions:editablePermissions(item.permissions || []) as Permission[] }); }; const toggle=(right:Permission)=>setForm(old=>({...old,permissions:old.permissions.includes(right)?dependentPermissions(old.permissions,right) as Permission[]:[...old.permissions,right]}));
-  const save=async()=>{if(!worker)return;setSaving(true);try{const response=await fetch('/api/auth',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'update-worker',workerId:worker.id,...form})});const data=await response.json();if(!response.ok)throw new Error(data.error);setWorkers((old:any[])=>old.map(item=>item.id===worker.id?{...item,name:form.name,username:form.username,permissions:form.permissions}:item));notice('Datos y permisos guardados.');setWorker(null)}catch(error:any){notice(error.message)}finally{setSaving(false)}};
+  const select=(item:any)=>{setWorker(item);setForm({name:item.name,username:item.username,password:'',permissions:editablePermissions(item.permissions || []) as Permission[]});};
+  const save=async()=>{if(!worker)return;setSaving(true);try{const response=await fetch('/api/auth',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'update-worker',workerId:worker.id,...form})});const data=await response.json();if(!response.ok)throw new Error(data.error);setWorkers((old:any[])=>old.map(item=>item.id===worker.id?{...item,...data.worker}:item));notice('Datos y permisos guardados.');setWorker(null)}catch(error:any){notice(error.message)}finally{setSaving(false)}};
   const manageAccess=async(action:string,employeeId?:number|null)=>{
     if(!worker)return;
     if(action==='delete-worker'&&!confirm('¿Desactivar el acceso y cerrar las sesiones de esta cuenta?'))return;
@@ -871,7 +1063,7 @@ function Config4({ initialSection, settingsStatus, account, setAccount, notice, 
         <span><b id="blind-cash-label">Cierre de caja ciego</b><small id="blind-cash-help">Oculta el efectivo esperado a trabajadores de caja sin permiso de indicadores financieros.</small></span>
         <Switch checked={receiptSettings.blindCashClose} aria-labelledby="blind-cash-label" aria-describedby="blind-cash-help" onCheckedChange={blindCashClose => setReceiptSettings((current: ReceiptSettings) => ({ ...current, blindCashClose }))} />
       </label>
-    </Panel></div>{(section==="Mi negocio" || section==="Comprobantes e impresión") && <ReceiptSettingsPanel key={section} mode={section==="Mi negocio"?"business":"print"} value={receiptSettings} onSave={setReceiptSettings} notice={notice}/>} {section==="Servicio técnico" && <><ServiceDefaults notice={notice}/><ReceiptSettingsPanel mode="service" value={receiptSettings} onSave={setReceiptSettings} notice={notice}/></>} {section==="Seguridad y respaldos" && <><AdminAccess notice={notice}/><DataBackup notice={notice}/></>}<div hidden={section!=="Equipo y permisos"}><EmployeesPanel notice={notice} workers={workers}/><div className="settings-team-accounts"><Panel title="Cuentas de acceso"><div className="settings-users">{workers.map((item:any)=><div className="settings-user" key={item.id}><div><b>{item.name}</b><small>@{item.username} · {item.disabled_at?"Desactivado":"Activo"}</small></div><Button className="settings-secondary" size="sm" onClick={()=>select(item)}>Editar</Button></div>)}</div></Panel>{worker && <Panel title={`Permisos de ${worker.name}`}>{worker?<div className="settings-form"><Field label="Nombre" value={form.name} onChange={name=>setForm({...form,name})}/><Field label="Usuario" value={form.username} onChange={username=>setForm({...form,username})}/><NoAutofillField purpose="edit-worker-password" label="Nueva contraseña" value={form.password} onChange={password=>setForm({...form,password})} placeholder="Déjala vacía para conservarla" type="password"/><label>Trabajador vinculado <select value={worker.employee_id ?? ""} onChange={event=>void manageAccess("link-worker",event.target.value?Number(event.target.value):null)}><option value="">Sin vínculo</option>{directory.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}</select></label><label>Aplicar plantilla <select value="" onChange={event=>{const permissions=workerPermissionTemplates[event.target.value];if(permissions)setForm({...form,permissions:editablePermissions(permissions) as Permission[]});}}><option value="">Seleccionar perfil</option>{Object.keys(workerPermissionTemplates).map(name=><option key={name}>{name}</option>)}</select></label><div className="settings-permission-groups">{permissionGroups.map(([name, group])=><details key={name} className="settings-disclosure"><summary>{name} · {group.filter(right=>form.permissions.includes(right)).length}/{group.length}</summary><div className="permissions-list">{rights.filter(right=>group.includes(right)).map(right=><label key={right}><Switch disabled={Boolean(missingPermissionParent(right,form.permissions))} checked={form.permissions.includes(right)} onCheckedChange={()=>toggle(right)} /><span><b>{right}</b>{missingPermissionParent(right,form.permissions) && <small>Requiere {missingPermissionParent(right,form.permissions)}</small>}</span></label>)}</div></details>)}</div><div className="mt-4 flex flex-wrap gap-2"><Button className="settings-secondary" onClick={()=>setWorker(null)}>Cancelar</Button><Button variant={worker.disabled_at?"outline":"destructive"} onClick={()=>void manageAccess(worker.disabled_at?"reactivate-worker":"delete-worker")}>{worker.disabled_at?"Reactivar acceso":"Desactivar acceso"}</Button><Button variant="outline" onClick={()=>void manageAccess("revoke-worker-sessions")}>Revocar sesiones</Button><Button disabled={saving} className="settings-save !mt-0" onClick={save}>{saving?'Guardando…':'Guardar cambios'}</Button></div></div>:<div className="privacy-card"><LockKeyhole/><div><b>Elige una cuenta</b><p>Podrás modificar su nombre, usuario, contraseña y permisos.</p></div></div>}</Panel>}</div><p className="settings-help">Pago de técnicos y Notificaciones se administran desde la cuenta del propietario.</p><details className="settings-disclosure"><summary>Crear cuenta de acceso</summary><Config2 notice={notice} workers={workers} setWorkers={setWorkers}/></details></div></section>;
+    </Panel></div>{(section==="Mi negocio" || section==="Comprobantes e impresión") && <ReceiptSettingsPanel key={section} mode={section==="Mi negocio"?"business":"print"} value={receiptSettings} onSave={setReceiptSettings} notice={notice}/>} {section==="Servicio técnico" && <><ServiceDefaults notice={notice}/><ReceiptSettingsPanel mode="service" value={receiptSettings} onSave={setReceiptSettings} notice={notice}/></>} {section==="Seguridad y respaldos" && <><AdminAccess notice={notice}/><DataBackup notice={notice}/></>}<div hidden={section!=="Equipo y permisos"}><EmployeesPanel notice={notice} workers={workers}/><div className="settings-team-accounts"><Panel title="Cuentas de acceso"><div className="settings-users">{workers.map((item:any)=><div className="settings-user" key={item.id}><div><b>{item.name}</b><small>@{item.username} · {item.disabled_at?"Desactivado":"Activo"}</small></div><Button className="settings-secondary" size="sm" onClick={()=>select(item)}>Editar</Button></div>)}</div></Panel>{worker && <Panel title={`Permisos de ${worker.name}`}>{worker?<div className="settings-form"><Field label="Nombre" value={form.name} onChange={name=>setForm({...form,name})}/><Field label="Usuario" value={form.username} onChange={username=>setForm({...form,username})}/><NoAutofillField purpose="edit-worker-password" label="Nueva contraseña" value={form.password} onChange={password=>setForm({...form,password})} placeholder="Déjala vacía para conservarla" type="password"/><label>Trabajador vinculado <select value={worker.employee_id ?? ""} onChange={event=>void manageAccess("link-worker",event.target.value?Number(event.target.value):null)}><option value="">Sin vínculo</option>{directory.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}</select></label><WorkerPermissionControls permissions={form.permissions} onChange={permissions=>setForm(old=>({...old,permissions}))} /><div className="mt-4 flex flex-wrap gap-2"><Button className="settings-secondary" onClick={()=>setWorker(null)}>Cancelar</Button><Button variant={worker.disabled_at?"outline":"destructive"} onClick={()=>void manageAccess(worker.disabled_at?"reactivate-worker":"delete-worker")}>{worker.disabled_at?"Reactivar acceso":"Desactivar acceso"}</Button><Button variant="outline" onClick={()=>void manageAccess("revoke-worker-sessions")}>Revocar sesiones</Button><Button disabled={saving} className="settings-save !mt-0" onClick={save}>{saving?'Guardando…':'Guardar cambios'}</Button></div></div>:<div className="privacy-card"><LockKeyhole/><div><b>Elige una cuenta</b><p>Podrás modificar su nombre, usuario, contraseña y permisos.</p></div></div>}</Panel>}</div><p className="settings-help">El propietario conserva la administración de comisiones, pagos a técnicos, notificaciones y condiciones de garantía. Las devoluciones de garantías requieren el permiso Registrar devoluciones.</p><details className="settings-disclosure"><summary>Crear cuenta de acceso</summary><Config2 notice={notice} setWorkers={setWorkers}/></details></div></section>;
 }
 function RepairModal({ form, setForm, close, save }: any) { const field = (key: string, label: string, placeholder: string) => <label className="block text-sm font-medium">{label}<input value={form[key]} onChange={(e) => setForm({ ...form, [key]: e.target.value })} placeholder={placeholder} className="mt-1 h-10 w-full rounded-lg border px-3 font-normal" /></label>; return <div className="fixed inset-0 z-30 grid place-items-center bg-slate-950/40 p-4"><div className="w-full max-w-xl rounded-2xl bg-white p-6 shadow-xl"><div className="mb-5 flex justify-between"><div><h2 className="text-xl font-bold">Nueva reparación</h2><p className="text-sm text-slate-500">Recibe el equipo y registra el anticipo.</p></div><button onClick={close}><X /></button></div><div className="grid gap-3 sm:grid-cols-2">{field('customer', 'Cliente *', 'Nombre completo')}{field('phone', 'Teléfono', '300 000 0000')}{field('device', 'Equipo *', 'Marca y modelo')}{field('deposit', 'Anticipo', '0')}</div><label className="mt-3 block text-sm font-medium">Falla reportada *<textarea value={form.problem} onChange={(e) => setForm({ ...form, problem: e.target.value })} className="mt-1 min-h-24 w-full rounded-lg border p-3 font-normal" placeholder="Detalle de la falla, accesorios entregados y estado físico" /></label><div className="mt-5 flex justify-end gap-3"><Button variant="outline" onClick={close}>Cancelar</Button><Button onClick={save} className="bg-lime-400 font-bold text-slate-950 hover:bg-lime-300">Crear orden</Button></div></div></div> }
 function Panel({ title, children }: { title: string; children: ReactNode }) { return <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"><h2 className="mb-4 text-base font-bold">{title}</h2>{children}</section> }

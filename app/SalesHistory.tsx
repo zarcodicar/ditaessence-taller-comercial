@@ -27,6 +27,7 @@ export type HistorySale = {
   createdAt?: string;
   actorName?: string;
   payment?: string;
+  paymentVerification?: 'cash' | 'manual';
   paymentBreakdown?: Record<string, number>;
   total: number;
   items?: SaleItem[];
@@ -240,7 +241,7 @@ export function SalesHistory({ initialSale, sales, products, canVoid = false, ca
               <td data-label="Comprobante"><strong>{sale.number}</strong><small>{items} {items === 1 ? "producto" : "productos"}</small></td>
               <td data-label="Fecha">{date.day}{date.time && <small>{date.time}</small>}</td>
               <td data-label="Responsable">{sale.actorName || "Sin registro"}</td>
-              <td data-label="Pago"><Payment payment={sale.payment} /></td>
+              <td data-label="Pago"><Payment payment={sale.payment} />{sale.paymentVerification === "manual" && <small>Registro manual</small>}</td>
               <td data-label="Estado"><SaleStatus sale={sale} /></td>
               <td className="history-total-cell" data-label="Importe total"><strong>{money.format(sale.total)}</strong></td>
               <td className="history-row-actions">
@@ -311,7 +312,7 @@ function SaleDetail({ sale }: { sale: HistorySale }) {
       <div><dt>Fecha</dt><dd>{date.day}</dd></div>
       <div><dt>Hora</dt><dd>{date.time || "Sin registro"}</dd></div>
       <div><dt>Responsable</dt><dd>{sale.actorName || "Sin registro"}</dd></div>
-      <div><dt>Pago</dt><dd><Payment payment={sale.payment} /></dd></div>
+      <div><dt>Pago</dt><dd><Payment payment={sale.payment} />{sale.paymentVerification === "manual" && <small>Registrado manualmente, sin verificación bancaria de DitaPOS.</small>}</dd></div>
     </dl>
     {isVoided(sale) && <section className="history-void-info">
       <h3>Anulación</h3>
@@ -374,6 +375,7 @@ function SaleReceipt({ sale, receipt, onBack }: { sale: HistorySale; receipt: Re
         <p><span>Fecha</span><b>{date.day}</b></p>
         {date.time && <p><span>Hora</span><b>{date.time}</b></p>}
         {sale.payment && <p><span>Pago</span><b>{sale.payment}</b></p>}
+        {sale.paymentVerification === "manual" && <p>Pago registrado manualmente</p>}
         {parts.length > 1 && parts.map(([method, amount]) => <p key={method}><span>{method}</span><b>{money.format(amount)}</b></p>)}
       </div>
       <div className="thermal-receipt-items">

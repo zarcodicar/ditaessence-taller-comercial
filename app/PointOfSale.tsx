@@ -19,7 +19,7 @@ const CATALOG_PAGE_SIZE = 18;
 const EMPTY_SPLIT = { Efectivo: '', Tarjeta: '', Transferencia: '' };
 const moneyInput = (value: string | number) => { const digits = String(value ?? '').replace(/\D/g, ''); return digits ? `$ ${Number(digits).toLocaleString('es-CO')}` : ''; };
 
-export function PointOfSale({ categoryPrefs, cashOpen, canSeeCosts, canAdjustPrice = true, canCheckout = true, checkoutMessage, products, cart, cartPrices = {}, setCartPrice, total, search, setSearch, add, setQty, checkout, receiptSettings = DEFAULT_RECEIPT_SETTINGS, onNotice, onCashShift, onFirstProduct, onOpenCash }: any) {
+export function PointOfSale({ categoryPrefs, cashOpen, canSeeCosts, canAdjustPrice = true, canCheckout = true, offlineCheckout = false, checkoutMessage, canDeliverService, canTakeServicePayment, products, cart, cartPrices = {}, setCartPrice, total, search, setSearch, add, setQty, checkout, receiptSettings = DEFAULT_RECEIPT_SETTINGS, onNotice, onCashShift, onFirstProduct, onOpenCash }: any) {
   const receipt = normalizeReceiptSettings(receiptSettings);
   const scanRef = useRef<HTMLInputElement>(null);
   const cartRef = useRef<HTMLElement>(null);
@@ -46,6 +46,7 @@ export function PointOfSale({ categoryPrefs, cashOpen, canSeeCosts, canAdjustPri
   const [paymentMode, setPaymentMode] = useState<'single' | 'split'>('single');
   const [splitPayments, setSplitPayments] = useState<Record<string, string>>(EMPTY_SPLIT);
   const [autoPrint, setAutoPrint] = useState(false);
+  const [manualPaymentConfirmed, setManualPaymentConfirmed] = useState(false);
   const [lastReceipt, setLastReceipt] = useState<any>(null);
   const [receiptOpen, setReceiptOpen] = useState(false);
   const inFlight = useRef(false);
@@ -130,10 +131,16 @@ export function PointOfSale({ categoryPrefs, cashOpen, canSeeCosts, canAdjustPri
       void complete();
     }
   };
+  const requiresManualConfirmation = offlineCheckout && (paymentMode === 'split'
+    ? Number(splitPayments.Tarjeta) > 0 || Number(splitPayments.Transferencia) > 0
+    : payment !== 'Efectivo' && total > 0);
+  const paymentEvidenceKey = JSON.stringify([offlineCheckout, paymentMode, payment, splitPayments, cart, cartPrices, total]);
+  useEffect(() => { setManualPaymentConfirmed(false); }, [paymentEvidenceKey]);
   const complete = async () => {
     if (!cashOpen || !lines.length || inFlight.current || receiptOpen) return;
     if (!canCheckout) { onNotice?.(checkoutMessage); return; }
     if (missingUnit) { onNotice?.("Identifica cada unidad antes de cobrar."); return; }
+    if (requiresManualConfirmation && !manualPaymentConfirmed) { onNotice?.("Confirma el pago externo antes de registrarlo manualmente."); return; }
     if (cashMissing > 0) {
       document.getElementById('pos-cash-tendered')?.focus();
       return;
@@ -164,7 +171,7 @@ export function PointOfSale({ categoryPrefs, cashOpen, canSeeCosts, canAdjustPri
     try {
       const paymentName = paymentMode === 'split' ? 'Pago dividido' : payment;
       const cashExchange = cashRequired ? { cashTendered: Number(cashTendered), change: cashDifference } : undefined;
-      const saved = await checkout(paymentName, soldItems, paymentBreakdown, cashExchange);
+      const saved = await checkout(paymentName, soldItems, paymentBreakdown, cashExchange, manualPaymentConfirmed);
       if (saved === false) return;
       setSplitPayments(EMPTY_SPLIT);
       setPaymentMode("single");
@@ -172,6 +179,7 @@ export function PointOfSale({ categoryPrefs, cashOpen, canSeeCosts, canAdjustPri
       setCashTendered("");
       setSerialInputs({});
       setEditingPriceFor(null);
+      if (saved?.pending) return;
       const savedSale = typeof saved === "object" ? saved : null;
       setLastReceipt({
         number: savedSale?.number || "",
@@ -278,7 +286,7 @@ export function PointOfSale({ categoryPrefs, cashOpen, canSeeCosts, canAdjustPri
           </Button>
         </div>
         <div className="pos-cart-content" inert={busy}>
-          {canCheckout && <ServiceOrderExit receiptSettings={receipt} onNotice={onNotice} onCashShift={onCashShift || (() => {})} />}
+          {canDeliverService && canCheckout && !offlineCheckout && <ServiceOrderExit receiptSettings={receipt} onNotice={onNotice} onCashShift={onCashShift || (() => {})} canTakePayment={canTakeServicePayment} />}
           <div className="pos-lines">
             {lines.length ? (
               lines.map((p: any) => (
@@ -384,10 +392,14 @@ export function PointOfSale({ categoryPrefs, cashOpen, canSeeCosts, canAdjustPri
             </section>}
         </div>
         <div className="pos-checkout-footer">
+          {requiresManualConfirmation && <label className="tech-offline-confirm">
+            <input type="checkbox" checked={manualPaymentConfirmed} onChange={event => setManualPaymentConfirmed(event.target.checked)} />
+            <span>Comprobé el pago en el medio externo. Este registro manual no implica una verificación bancaria de DitaPOS.</span>
+          </label>}
           <div className="pos-total"><span>Total</span><strong>{money.format(total)}</strong></div>
-          <Button className="pos-charge" disabled={busy || !canCheckout || !cashOpen || !lines.length || invalidSplit || missingUnit || cashMissing > 0} onClick={() => void complete()}>
+          <Button className="pos-charge" disabled={busy || !canCheckout || !cashOpen || !lines.length || invalidSplit || missingUnit || (requiresManualConfirmation && !manualPaymentConfirmed) || cashMissing > 0} onClick={() => void complete()}>
             <ShoppingCart />
-            {busy ? "Registrando…" : cashOpen ? `Cobrar ${money.format(total)}` : "Abre caja para cobrar"}
+            {busy ? "Registrando…" : cashOpen ? `${offlineCheckout ? "Guardar venta offline" : "Cobrar"} ${money.format(total)}` : "Abre caja para cobrar"}
           </Button>
         </div>
       </aside>

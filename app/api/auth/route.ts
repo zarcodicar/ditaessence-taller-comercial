@@ -1,9 +1,14 @@
 import { categoryDirectory, mutateCategory, key as categoryKey } from '../../category-preferences';
 import { TECH_DEMO_CODE, TECH_DEMO_EMAIL, techDemoProducts, techDemoCategories, demoPhone } from '../../demo-catalog';
-import { allowsOperation, missingPermissionParent, accessVersion } from '../../operation-permissions';
-import { createHash } from 'node:crypto';
+import { accessVersion, allowsOperation, editablePermissions, missingPermissionParent } from '../../operation-permissions';
+import { createHash, randomInt } from 'node:crypto';
 import { maySeeCost, publicFinancialFields } from '../../financial-visibility';
-import { serviceDayOffset } from '../../service-time';
+import { serviceDay, serviceDayOffset } from '../../service-time';
+import {
+  OfflineTerminalError, lockOfflineSale, recordOfflineSale, registerOfflineConflict, initializeOfflineTerminals,
+  authorizeOfflineTerminal, offlineTerminalStatus, lockOfflineTurn, cashReconciliationStatus, startCashReconciliation,
+  parkOfflineShift, rejectOfflineConflict, reviewOfflineTerminalSale,
+} from '@/db/offline-terminals';
 import { reportPeriods, readBusinessReport } from '@/db/business-report';
 import { recordedRefund, refundBreakdown, refundMethods, remainingRefundMethods } from '../../refund-payments';
 import { encryptDeviceKey, readDeviceKey } from '../../service-device-key';
@@ -30,7 +35,6 @@ const demoBusinessIdentity = "b.status='active' AND b.plan='demo' AND (b.code=? 
 const RESEND_API_KEY = process.env.RESEND_API_KEY?.trim() || '';
 const EMAIL_FROM = process.env.EMAIL_FROM?.trim() || '';
 const EMAIL_REPLY_TO = process.env.EMAIL_REPLY_TO?.trim() || '';
-const defaultPermissions = ['Punto de venta', 'Inventario', 'Caja y movimientos'];
 const servicePermission = 'Órdenes de servicio';
 const returnsPermission = 'Devoluciones y ajustes';
 const serviceStatuses = ['Recibido', 'En diagnóstico', 'Esperando respuesta del cliente', 'Esperando autorización del cliente', 'En reparación', 'Esperando repuesto', 'Reparado / listo para entregar', 'Entregado', 'Sin reparación', 'Cancelado'];
@@ -103,6 +107,23 @@ async function hashPassword(password: string, salt = token(16)) {
 async function validPassword(password: string, saved: string) {
   const [salt] = saved.split(':');
   return (await hashPassword(password, salt)) === saved;
+}
+async function confirmPasswordRecovery(target: {id:number;business_id:number;user_id:number;code_hash:string}, password:string) {
+  const passwordHash=await hashPassword(password);
+  return env.DB.transaction(async db=>{
+    const user=await db.prepare('SELECT id FROM pos_users WHERE id=? AND business_id=? AND disabled_at IS NULL FOR UPDATE').bind(target.user_id,target.business_id).first();
+    if (!user) return false;
+    const stamp=now();
+    const accepted=await db.prepare('UPDATE pos_password_reset_tokens SET used_at=? WHERE id=? AND business_id=? AND user_id=? AND code_hash=? AND expires_at>? AND used_at IS NULL RETURNING id').bind(stamp,target.id,target.business_id,target.user_id,target.code_hash,stamp).first();
+    if (!accepted) return false;
+    await db.batch([
+      db.prepare('UPDATE pos_users SET password_hash=? WHERE id=? AND business_id=?').bind(passwordHash,target.user_id,target.business_id),
+      db.prepare('UPDATE pos_password_reset_tokens SET used_at=? WHERE business_id=? AND user_id=? AND used_at IS NULL').bind(stamp,target.business_id,target.user_id),
+      db.prepare('DELETE FROM pos_sessions WHERE business_id=? AND user_id=?').bind(target.business_id,target.user_id),
+      db.prepare('INSERT INTO pos_admin_activity (business_id,actor_id,target_id,action,created_at) VALUES (?,?,?,?,?)').bind(target.business_id,target.user_id,target.user_id,'account-password-recovery',stamp),
+    ]);
+    return true;
+  });
 }
 async function sendRecoveryEmail(to:string, username:string, businessCode:string, code:string) {
   if (!RESEND_API_KEY || !EMAIL_FROM) throw new Error('La recuperación por correo aún no está configurada.');
@@ -341,8 +362,7 @@ async function initializeTables() {
   await env.DB.prepare('ALTER TABLE pos_service_orders DROP CONSTRAINT IF EXISTS pos_service_orders_order_number_key').run();
   // Antes solo podía existir una caja abierta para toda la aplicación. Ahora
   // cada negocio conserva su propia caja, sin bloquear a los demás.
-  await env.DB.prepare('DROP INDEX IF EXISTS idx_pos_cash_shifts_single_open').run();
-  await env.DB.prepare("CREATE UNIQUE INDEX IF NOT EXISTS idx_pos_cash_shifts_single_open ON pos_cash_shifts(business_id) WHERE status='open'").run();
+  await initializeOfflineTerminals();
   // La misma venta puede existir en dos negocios distintos: el identificador
   // del dispositivo se vuelve único dentro de cada negocio, no globalmente.
   try { await env.DB.prepare('ALTER TABLE pos_synced_sales DROP CONSTRAINT IF EXISTS pos_synced_sales_pkey').run(); } catch { /* Instalación anterior compatible. */ }
@@ -403,10 +423,15 @@ async function initializeTables() {
 function cookie(request: Request) { return request.headers.get('cookie')?.split(';').map(item => item.trim()).find(item => item.startsWith(`${SESSION}=`))?.slice(SESSION.length + 1); }
 async function current(request: Request, db: Pick<typeof env.DB,'prepare'> = env.DB, lock = false) {
   const id = cookie(request); if (!id) return null;
-  const row = await db.prepare("SELECT u.id,u.name,u.username,u.role,u.permissions,s.business_id,b.plan AS business_plan FROM pos_sessions s JOIN pos_users u ON u.id=s.user_id AND u.business_id=s.business_id JOIN pos_businesses b ON b.id=s.business_id AND b.status='active' WHERE s.id=? AND s.expires_at>? AND u.disabled_at IS NULL"+(lock ? ' FOR SHARE OF u,s,b' : '')).bind(id,now()).first<any>();
+  const row = await db.prepare("SELECT u.id,u.name,u.username,u.role,u.permissions,s.business_id,b.plan AS business_plan FROM pos_sessions s JOIN pos_users u ON u.id=s.user_id AND u.business_id=s.business_id JOIN pos_businesses b ON b.id=s.business_id AND b.status='active' WHERE s.id=? AND s.expires_at>? AND u.disabled_at IS NULL AND (u.employee_id IS NULL OR EXISTS (SELECT 1 FROM pos_employees e WHERE e.business_id=u.business_id AND e.id=u.employee_id AND e.active=1))"+(lock ? ' FOR SHARE OF u,s,b' : '')).bind(id,now()).first<any>();
   if (!row) return null;
   const {business_plan, ...user}=row;
   return { ...user, businessId:Number(row.business_id || 1), demo:business_plan==='demo', permissions:JSON.parse(row.permissions || '[]') };
+}
+class SessionAccessChanged extends Error {}
+async function keepAuthorized(request: Request, db: Pick<typeof env.DB,'prepare'>, actor: {id:number;businessId:number;role:string;permissions:string[]}) {
+  const live=await current(request,db,true);
+  if (!live || String(live.id)!==String(actor.id) || live.businessId!==actor.businessId || live.role!==actor.role || JSON.stringify(live.permissions)!==JSON.stringify(actor.permissions)) throw new SessionAccessChanged();
 }
 const sessionReference = (id:string) => createHash('sha256').update(id).digest('hex');
 function sessionDevice(request:Request) {
@@ -415,9 +440,9 @@ function sessionDevice(request:Request) {
   const browser=/Edg\//.test(agent)?'Edge':/Firefox\//.test(agent)?'Firefox':/Chrome\//.test(agent)?'Chrome':/Safari\//.test(agent)?'Safari':'';
   return [browser,os].filter(Boolean).join(' · ') || null;
 }
-async function session(request:Request, userId: number, businessId = 1) {
+async function session(request:Request, userId: number, businessId = 1, db: Pick<typeof env.DB,'prepare'> = env.DB) {
   const id = token(); const expiresAt = new Date(Date.now() + 1000 * 60 * 60 * 12).toISOString();
-  await env.DB.prepare('INSERT INTO pos_sessions (id, user_id, business_id, expires_at, created_at, device_label) VALUES (?, ?, ?, ?, ?, ?)').bind(id, userId, businessId, expiresAt, now(), sessionDevice(request)).run();
+  await db.prepare('INSERT INTO pos_sessions (id, user_id, business_id, expires_at, created_at, device_label) VALUES (?, ?, ?, ?, ?, ?)').bind(id, userId, businessId, expiresAt, now(), sessionDevice(request)).run();
   return `${SESSION}=${id}; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age=43200`;
 }
 
@@ -488,11 +513,11 @@ function expectedCash(shift: any) {
 }
 async function activeCashShift(user: any) {
   if (!user) return null;
-  const shift = await env.DB.prepare("SELECT * FROM pos_cash_shifts WHERE business_id=? AND status='open' ORDER BY id DESC LIMIT 1").bind(user.businessId || 1).first<any>();
+  const shift = await env.DB.prepare("SELECT * FROM pos_cash_shifts WHERE business_id=? AND status='open' AND parked_at IS NULL ORDER BY id DESC LIMIT 1").bind(user.businessId || 1).first<any>();
   if (!shift) return null;
-  if (!await canViewShift(user)) return { id: shift.id, status: shift.status, opened_by_user_id: shift.opened_by_user_id, opened_by_name: shift.opened_by_name, opened_at: shift.opened_at };
+  if (!await canViewShift(user)) return { id: shift.id, status: shift.status, opened_by_user_id: shift.opened_by_user_id, opened_by_name: shift.opened_by_name, opened_at: shift.opened_at, reconciliationStartedAt: shift.reconciliation_started_at };
   const movements = await env.DB.prepare('SELECT id, shift_id, type, amount, reason, actor_name, created_at, category, reversal_of, (request_id IS NOT NULL AND reversal_of IS NULL) AS reversible FROM pos_cash_movements WHERE shift_id=? ORDER BY id DESC').bind(shift.id).all<any>();
-  return { ...shift, movements: cashMovementVisibility(movements.results || [],user) };
+  return { ...shift, reconciliationStartedAt: shift.reconciliation_started_at, movements: cashMovementVisibility(movements.results || [],user) };
 }
 
 async function notificationCounts(businessId: number) {
@@ -900,16 +925,15 @@ export async function POST(request: Request) {
     const email = String(data.email || '').trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json({ error: 'Escribe el correo registrado.' }, 400);
     const rows = await env.DB.prepare("SELECT u.id,u.business_id,u.username,b.code AS business_code FROM pos_users u JOIN pos_businesses b ON b.id=u.business_id WHERE lower(u.email)=? AND u.role='owner' AND b.status='active' AND b.plan<>'demo'").bind(email).all<any>();
-    for (const user of rows.results || []) { const code = String(Math.floor(100000 + Math.random()*900000)); await env.DB.prepare('DELETE FROM pos_password_reset_tokens WHERE user_id=?').bind(user.id).run(); await env.DB.prepare('INSERT INTO pos_password_reset_tokens (business_id,user_id,code_hash,expires_at,created_at) VALUES (?,?,?,?,?)').bind(user.business_id,user.id,await hashPassword(code),new Date(Date.now()+15*60*1000).toISOString(),now()).run(); await sendRecoveryEmail(email,user.username,user.business_code,code); }
+    for (const user of rows.results || []) { const code = String(randomInt(100000,1000000)); await env.DB.prepare('DELETE FROM pos_password_reset_tokens WHERE user_id=? AND business_id=?').bind(user.id,user.business_id).run(); await env.DB.prepare('INSERT INTO pos_password_reset_tokens (business_id,user_id,code_hash,expires_at,created_at) VALUES (?,?,?,?,?)').bind(user.business_id,user.id,await hashPassword(code),new Date(Date.now()+15*60*1000).toISOString(),now()).run(); await sendRecoveryEmail(email,user.username,user.business_code,code); }
     return json({ ok:true, message:'Si el correo coincide, recibirás tu usuario y un código de recuperación.' });
   }
   if (data.action === 'account-recovery-confirm') {
     const email = String(data.email || '').trim().toLowerCase(); const code = String(data.code || '').trim(); const password = String(data.password || '');
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !/^\d{6}$/.test(code) || password.length < 8) return json({ error:'Completa el correo, código de 6 dígitos y una contraseña de mínimo 8 caracteres.' },400);
-    const tokens = await env.DB.prepare("SELECT t.*,u.username,b.code AS business_code FROM pos_password_reset_tokens t JOIN pos_users u ON u.id=t.user_id JOIN pos_businesses b ON b.id=t.business_id WHERE lower(u.email)=? AND t.used_at IS NULL AND t.expires_at>? AND b.status='active' AND b.plan<>'demo' ORDER BY t.id DESC").bind(email,now()).all<any>();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !/^\d{6}$/.test(code) || password.length < 12 || password.length > 128) return json({ error:'Completa el correo, código de 6 dígitos y una contraseña de 12 a 128 caracteres.' },400);
+    const tokens = await env.DB.prepare("SELECT t.*,u.username,b.code AS business_code FROM pos_password_reset_tokens t JOIN pos_users u ON u.id=t.user_id AND u.business_id=t.business_id JOIN pos_businesses b ON b.id=t.business_id WHERE lower(u.email)=? AND t.used_at IS NULL AND t.expires_at>? AND u.disabled_at IS NULL AND b.status='active' AND b.plan<>'demo' ORDER BY t.id DESC").bind(email,now()).all<any>();
     let valid:any = null; for (const row of tokens.results || []) if (await validPassword(code,row.code_hash)) { valid=row; break; }
-    if (!valid) return json({ error:'El código es inválido o venció. Solicita uno nuevo.' },400);
-    await env.DB.transaction(async db => { await db.prepare('UPDATE pos_users SET password_hash=? WHERE id=? AND business_id=?').bind(await hashPassword(password),valid.user_id,valid.business_id).run(); await db.prepare('UPDATE pos_password_reset_tokens SET used_at=? WHERE id=?').bind(now(),valid.id).run(); });
+    if (!valid || !await confirmPasswordRecovery(valid,password)) return json({ error:'El código es inválido o venció. Solicita uno nuevo.' },400);
     return json({ ok:true, username:valid.username, businessCode:valid.business_code, message:`Contraseña actualizada. Tu usuario es ${valid.username}.` });
   }
   if (data.action === 'request-recovery') {
@@ -919,7 +943,7 @@ export async function POST(request: Request) {
     if (!/^[A-Z0-9-]{6,40}$/.test(businessCode)) return json({ error: 'No encontramos el código de negocio de esta cuenta.' }, 400);
     const account = await env.DB.prepare("SELECT u.id,u.business_id,u.username,b.code AS business_code FROM pos_users u JOIN pos_businesses b ON b.id=u.business_id WHERE b.code=? AND b.status='active' AND b.plan<>'demo' AND u.role='owner'").bind(businessCode).first<any>();
     if (account) {
-      const code = String(Math.floor(100000 + Math.random()*900000));
+      const code = String(randomInt(100000,1000000));
       const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
       await env.DB.prepare('INSERT INTO pos_password_reset_tokens (business_id,user_id,code_hash,expires_at,created_at) VALUES (?,?,?,?,?)').bind(account.business_id, account.id, await hashPassword(code), expiresAt, now()).run();
       const response = await fetch(`${PLATFORM_URL}/api/internal/taller/recovery-email`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${PROVISIONING_KEY}` }, body: JSON.stringify({ businessCode, email, username: account.username, code }) });
@@ -936,17 +960,13 @@ export async function POST(request: Request) {
     const email = String(data.email || '').trim().toLowerCase(); const businessCode = String(data.businessCode || '').trim().toUpperCase();
     const code = String(data.code || '').trim();
     const password = String(data.password || '');
-    if ((!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && !/^[A-Z0-9-]{6,40}$/.test(businessCode)) || !/^\d{6}$/.test(code) || password.length < 8) return json({ error: 'Completa el correo, código y una contraseña de mínimo 8 caracteres.' }, 400);
+    if ((!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && !/^[A-Z0-9-]{6,40}$/.test(businessCode)) || !/^\d{6}$/.test(code) || password.length < 12 || password.length > 128) return json({ error: 'Completa el correo, código y una contraseña de 12 a 128 caracteres.' }, 400);
     const account = await env.DB.prepare("SELECT u.id,u.business_id,u.username FROM pos_users u JOIN pos_businesses b ON b.id=u.business_id WHERE b.code=? AND b.status='active' AND b.plan<>'demo' AND u.role='owner' ORDER BY u.id LIMIT 1").bind(businessCode).first<any>();
     if (!account) return json({ error: 'No pudimos validar la solicitud.' }, 400);
     const resets = await env.DB.prepare("SELECT * FROM pos_password_reset_tokens WHERE business_id=? AND user_id=? AND used_at IS NULL AND expires_at>? ORDER BY id DESC").bind(account.business_id, account.id, now()).all<any>();
     let reset:any = null;
     for (const candidate of resets.results || []) if (await validPassword(code, candidate.code_hash)) { reset = candidate; break; }
-    if (!reset) return json({ error: 'El código es inválido o venció. Solicita uno nuevo.' }, 400);
-    await env.DB.transaction(async db => {
-      await db.prepare('UPDATE pos_users SET password_hash=? WHERE id=? AND business_id=?').bind(await hashPassword(password), account.id, account.business_id).run();
-      await db.prepare('UPDATE pos_password_reset_tokens SET used_at=? WHERE business_id=? AND user_id=? AND used_at IS NULL').bind(now(), account.business_id, account.id).run();
-    });
+    if (!reset || !await confirmPasswordRecovery(reset,password)) return json({ error: 'El código es inválido o venció. Solicita uno nuevo.' }, 400);
     return json({ ok: true, username: account.username, message: 'Contraseña actualizada. Ya puedes ingresar.' });
   }
   if (data.action === 'demo-login') {
@@ -972,20 +992,84 @@ export async function POST(request: Request) {
     return json({ok:true,...result,cashShift:await activeCashShift(actor)});
   }
   if (data.action === 'setup') {
-    const count = await env.DB.prepare('SELECT COUNT(*) as count FROM pos_users').first<{ count: number }>();
-    if (Number(count?.count || 0) > 0) return json({ error: 'El propietario ya fue creado.' }, 409);
     if (SETUP_TOKEN && String(data.setupToken || '').trim() !== SETUP_TOKEN) return json({ error: 'El código de activación no es válido.' }, 403);
     if (!data.name?.trim() || !data.username?.trim() || typeof data.password !== 'string' || data.password.length < 12 || data.password.length > 128) return json({ error: 'Completa los datos y usa una contraseña de 12 a 128 caracteres.' }, 400);
-    const result = await env.DB.prepare('INSERT INTO pos_users (name, username, password_hash, role, permissions, created_at) VALUES (?, ?, ?, ?, ?, ?)').bind(data.name.trim(), data.username.trim().toLowerCase(), await hashPassword(data.password), 'owner', '[]', now()).run();
-    return json({ user: { id: result.meta.last_row_id, name: data.name.trim(), username: data.username.trim(), role: 'owner', permissions: [] } }, 201, { 'Set-Cookie': await session(request,Number(result.meta.last_row_id)) });
+    const passwordHash=await hashPassword(data.password);
+    const result=await env.DB.transaction(async db=>{
+      await db.prepare('SELECT pg_advisory_xact_lock(781235)').first();
+      if (await db.prepare('SELECT 1 FROM pos_users LIMIT 1').first()) return null;
+      const owner=await db.prepare("INSERT INTO pos_users (name,username,password_hash,role,permissions,created_at) VALUES (?,?,?,'owner','[]',?) RETURNING id,name,username,role,business_id").bind(data.name.trim(),data.username.trim().toLowerCase(),passwordHash,now()).first<{id:number;name:string;username:string;role:string;business_id:number}>();
+      if (!owner) return null;
+      const businessId=Number(owner.business_id);
+      return {user:{id:owner.id,name:owner.name,username:owner.username,role:owner.role,permissions:[],businessId},cookie:await session(request,owner.id,businessId,db)};
+    });
+    return result?json({user:result.user},201,{'Set-Cookie':result.cookie}):json({error:'El propietario ya fue creado.'},409);
   }
   if (data.action === 'login') {
     const businessCode = String(data.businessCode || '').trim().toUpperCase();
-    const user = await env.DB.prepare("SELECT u.*,b.status AS business_status,b.plan AS business_plan FROM pos_users u JOIN pos_businesses b ON b.id=u.business_id WHERE u.username=? AND u.disabled_at IS NULL AND (?='' OR b.code=?)").bind(String(data.username || '').trim().toLowerCase(),businessCode,businessCode).first<any>();
-    if (!user || !(await validPassword(String(data.password || ''), user.password_hash))) return json({ error: 'Usuario o contraseña incorrectos.' }, 401);
-    if (user.business_status !== 'active') return json({ error: 'Tu acceso está suspendido. Actualiza tu método de pago o comunícate con DitaEssence para reactivarlo.' }, 403);
-    const safeUser = { id: user.id, name: user.name, username: user.username, role: user.role, permissions: JSON.parse(user.permissions || '[]'), businessId: Number(user.business_id || 1), demo:user.business_plan==='demo' };
-    return json({ user: safeUser, cashShift: await activeCashShift(safeUser) }, 200, { 'Set-Cookie': await session(request,user.id, safeUser.businessId) });
+    const username=String(data.username || '').trim().toLowerCase();
+    const password=String(data.password || '');
+    if (password.length>128) return json({error:'Usuario o contraseña incorrectos.'},401);
+    const candidates=await env.DB.prepare("SELECT u.id,u.business_id,u.password_hash FROM pos_users u JOIN pos_businesses b ON b.id=u.business_id WHERE u.username=? AND u.disabled_at IS NULL AND (?='' OR b.code=?) ORDER BY u.id LIMIT 2").bind(username,businessCode,businessCode).all<any>();
+    if (candidates.results.length>1) return json({error:'Abre el enlace de acceso de tu negocio para iniciar sesión.'},400);
+    const candidate=candidates.results[0];
+    if (!candidate || !(await validPassword(password,candidate.password_hash))) return json({error:'Usuario o contraseña incorrectos.'},401);
+    const authenticated=await env.DB.transaction(async db=>{
+      const user=await db.prepare("SELECT u.id,u.name,u.username,u.role,u.permissions,u.business_id,b.status AS business_status,b.plan AS business_plan FROM pos_users u JOIN pos_businesses b ON b.id=u.business_id WHERE u.id=? AND u.business_id=? AND u.username=? AND u.password_hash=? AND u.disabled_at IS NULL AND (u.employee_id IS NULL OR EXISTS (SELECT 1 FROM pos_employees e WHERE e.business_id=u.business_id AND e.id=u.employee_id AND e.active=1)) FOR SHARE OF u,b").bind(candidate.id,candidate.business_id,username,candidate.password_hash).first<any>();
+      if (!user) return null;
+      if (user.business_status!=='active') return { suspended:true } as const;
+      const safeUser={id:user.id,name:user.name,username:user.username,role:user.role,permissions:JSON.parse(user.permissions || '[]'),businessId:Number(user.business_id),demo:user.business_plan==='demo'};
+      return {user:safeUser,cookie:await session(request,user.id,safeUser.businessId,db)};
+    });
+    if (!authenticated) return json({error:'Usuario o contraseña incorrectos.'},401);
+    if ('suspended' in authenticated) return json({error:'El acceso a tu negocio está suspendido.'},403);
+    return json({user:authenticated.user,cashShift:await activeCashShift(authenticated.user)},200,{'Set-Cookie':authenticated.cookie});
+  }
+  if (['offline-terminal-authorize','offline-terminal-status','offline-terminal-drain','offline-terminal-review','cash-reconciliation-start','cash-reconciliation-status','cash-reconciliation-park','cash-offline-conflict-reject','cash-parked-shifts'].includes(data.action)) {
+    try {
+      const result = await env.DB.transaction(async db => {
+        const actor = await current(request, db, true);
+        const terminalAction = data.action.startsWith('offline-terminal-');
+        if (!actor || (terminalAction
+          ? actor.demo || (data.action === 'offline-terminal-authorize' && actor.role !== 'owner' && !actor.permissions.includes('Punto de venta'))
+          : !canUseCash(actor) || !allowsOperation(actor, 'Cerrar caja'))) {
+          throw new OfflineTerminalError('No tienes autorización para esta operación.', 403, 'ACTION_DENIED');
+        }
+        if (data.action === 'offline-terminal-authorize') {
+          const sessionId = cookie(request)!;
+          const session = await db.prepare('SELECT expires_at FROM pos_sessions WHERE id=? AND business_id=? AND user_id=?')
+            .bind(sessionId, actor.businessId, actor.id).first<{ expires_at: string }>();
+          if (!session) throw new OfflineTerminalError('Vuelve a iniciar sesión para autorizar la terminal.', 403, 'ACTION_DENIED');
+          return authorizeOfflineTerminal(db, actor, data, sessionDevice(request), { digest: sessionReference(sessionId), expiresAt: session.expires_at });
+        }
+        if (data.action === 'offline-terminal-review') return reviewOfflineTerminalSale(db, actor, data.entry);
+        if (terminalAction) return offlineTerminalStatus(db, actor, data, data.action === 'offline-terminal-drain');
+        if (data.action === 'cash-parked-shifts') {
+          if (actor.role !== 'owner') throw new OfflineTerminalError('Solo el propietario puede consultar turnos resguardados.', 403, 'OWNER_REQUIRED');
+          const rows = await db.prepare("SELECT id,opened_by_name,opened_at,parked_at,park_reason FROM pos_cash_shifts WHERE business_id=? AND status='parked' ORDER BY id DESC")
+            .bind(actor.businessId).all();
+          return { shifts: rows.results };
+        }
+        const shift = await lockOfflineTurn(db, actor.businessId, Number(data.shiftId));
+        if (actor.role !== 'owner' && Number(shift.opened_by_user_id) !== Number(actor.id)) {
+          throw new OfflineTerminalError('Solo quien abrió este turno o el propietario puede consultar su conciliación.', 403, 'TURN_DENIED');
+        }
+        if (data.action === 'cash-reconciliation-start') {
+          if (shift.status !== 'open') throw new OfflineTerminalError('Este turno ya está cerrado.', 409, 'SHIFT_CLOSED');
+          return { reconciliation: await startCashReconciliation(db, actor, shift) };
+        }
+        if (data.action === 'cash-reconciliation-park') {
+          await parkOfflineShift(db, actor, shift, typeof data.reason === 'string' ? data.reason : '', data.confirm === true);
+          return { parked: true };
+        }
+        if (data.action === 'cash-offline-conflict-reject') await rejectOfflineConflict(db, actor, shift, data);
+        return { reconciliation: await cashReconciliationStatus(db, actor, shift) };
+      });
+      return json(result);
+    } catch (error) {
+      if (error instanceof OfflineTerminalError) return json({ error: error.message, code: error.code }, error.status);
+      throw error;
+    }
   }
   if (data.action === 'open-cash') {
     const actor = await current(request);
@@ -1007,6 +1091,7 @@ export async function POST(request: Request) {
     if (!actor || (actor.role !== 'owner' && !actor.permissions?.includes('Punto de venta'))) return json({ error: 'No tienes permiso para registrar ventas.' }, 403);
     const incoming = Array.isArray(data.sales) ? data.sales.slice(0, 200) : [];
     if (!incoming.length) return json({ error: 'No hay ventas pendientes para sincronizar.' }, 400);
+    if (incoming.length !== 1 && incoming.some((entry: any) => entry?.terminalId)) return json({ error: 'Envía las operaciones de la terminal en orden, una por solicitud.' }, 400);
     class SaleValidationError extends Error {
       constructor(message: string, readonly status = 400) { super(message); }
     }
@@ -1037,16 +1122,33 @@ export async function POST(request: Request) {
           if (previous) {
             const stored = JSON.parse(previous.payload);
             if (Number(stored.actorUserId) !== Number(actor.id) || Number(stored.shiftId) !== shiftId) throw new SaleValidationError('La referencia ya pertenece a otra operación.',409);
+            if (stored.terminalId) {
+              const originalShift = await db.prepare('SELECT * FROM pos_cash_shifts WHERE id=? AND business_id=? FOR UPDATE').bind(shiftId, actor.businessId).first<any>();
+              if (!offline || entry.terminalId !== stored.terminalId || !originalShift) throw new SaleValidationError('La referencia ya pertenece a otra operación.',409);
+              const original = await lockOfflineSale(db, authorized, originalShift, entry, clientId, sessionReference(cookie(request) || ''));
+              if (!original.repeated || original.rejected) throw new SaleValidationError('No se pudo comprobar la referencia confirmada.',409);
+            }
             syncedSales.push(savedSales.find((item: any) => item.clientId === clientId) || stored);
             synced.push({ clientId, number: previous.sale_number });
             continue;
           }
-          const shift = await db.prepare('SELECT id,status,opened_at FROM pos_cash_shifts WHERE id=? AND business_id=? FOR UPDATE').bind(shiftId, actor.businessId).first<any>();
-          if (!shift || shift.status !== 'open') throw new SaleValidationError('El turno original de la venta ya no está abierto. La operación requiere revisión y el cierre se conserva.', 409);
+          if (entry.terminalId && !offline) throw new SaleValidationError('La operación no corresponde a una venta sin conexión.',409);
+          const shift = await db.prepare('SELECT * FROM pos_cash_shifts WHERE id=? AND business_id=? FOR UPDATE').bind(shiftId, actor.businessId).first<any>();
+          if (!shift) throw new SaleValidationError('No se encontró el turno original de la operación.',409);
+          const terminal = offline && entry.terminalId ? await lockOfflineSale(db, authorized, shift, entry, clientId, sessionReference(cookie(request) || '')) : null;
+          if (terminal?.rejected) return { rejected: { clientId } };
+          if (terminal?.repeated) throw new SaleValidationError('La referencia de la terminal está en revisión.', 409);
+          if (shift.status !== 'open' && !(terminal && shift.status === 'parked')) throw new SaleValidationError('El turno original de la venta ya no está abierto. La operación requiere revisión y el cierre se conserva.', 409);
+          if (!terminal && shift.reconciliation_started_at) throw new SaleValidationError('La caja está en conciliación. Los nuevos cobros están detenidos.',409);
           const soldAt = Date.parse(source.createdAt);
-          if (offline && (!Number.isFinite(soldAt) || soldAt < Date.parse(shift.opened_at) || soldAt > Date.now()+5*60*1000)) throw new SaleValidationError('La fecha de la venta pendiente no corresponde al turno original.',409);
+          if ((offline && (!Number.isFinite(soldAt) || (terminal && entry.occurredAt !== source.createdAt))) ||
+              (Number.isFinite(soldAt) && (soldAt < Date.parse(shift.opened_at) || soldAt > Date.now() + 5 * 60 * 1000))) {
+            throw new SaleValidationError('La fecha de la venta no corresponde al turno original.',409);
+          }
+          if (terminal && (!Array.isArray(source.items) || source.items.length > 200)) throw new SaleValidationError('La venta supera el límite de referencias admitidas sin conexión.');
           const productById = new Map<string, any>(products.map((product: any) => [String(product.id), product]));
-          const policy=receiptSettings(JSON.parse(state?.receipt_settings || '{}'));
+          const fixedTerms = terminal?.terms;
+          const policy = fixedTerms?.policy ?? receiptSettings(JSON.parse(state?.receipt_settings || '{}'));
           const items = (Array.isArray(source.items) ? source.items : []).map((item: any) => {
             if (!item || typeof item!=='object') throw new SaleValidationError('La venta contiene productos inválidos.');
             const product = productById.get(String(item.id));
@@ -1055,13 +1157,18 @@ export async function POST(request: Request) {
             const qty=Number(item.qty);
             if (!product || product.archivedAt || product.usage === 'repair' || qty > saleAmount(product.stock)) throw new SaleValidationError('Las existencias o la disponibilidad cambiaron. La venta no se aplicó.',409);
             if (!Number.isSafeInteger(qty) || qty<1 || !Number.isSafeInteger(price) || price<0 || !Number.isSafeInteger(originalPrice) || originalPrice < price) throw new SaleValidationError('La venta contiene cantidades o precios inválidos.');
-            if (product.price == null || originalPrice!==Number(product.price)) throw new SaleValidationError('El precio original no coincide con el catálogo vigente. La venta no se recalculó y requiere revisión.',409);
-            if (price<originalPrice && policy.restrictPriceEdits && authorized.role!=='owner' && !authorized.permissions?.includes('Aplicar descuentos en ventas')) throw new SaleValidationError('No tienes permiso para ajustar el precio de venta.',403);
+            const terms = fixedTerms ? fixedTerms.products[String(item.id)] : product;
+            if (!terms || terms.price == null || originalPrice !== Number(terms.price)) throw new SaleValidationError('El precio original no coincide con el catálogo autorizado. La venta se conserva para revisión.',409);
+            const canDiscount = fixedTerms ? fixedTerms.policy.canDiscount :
+              !policy.restrictPriceEdits || authorized.role === 'owner' || authorized.permissions?.includes('Aplicar descuentos en ventas');
+            if (price<originalPrice && !canDiscount) throw new SaleValidationError('La venta no está autorizada para ajustar este precio.',403);
             if ((originalPrice-price)*100 > originalPrice*policy.maxDiscountPercent) throw new SaleValidationError('El descuento supera el máximo configurado.',409);
-            if (policy.blockBelowCost && (product?.cost==null || price<Number(product.cost))) throw new SaleValidationError('El precio no cumple la política de venta del negocio.',409);
-            const barcode = String(item.barcode || product?.barcode || '').trim().slice(0, 120);
-            const sku = String(item.sku || product?.sku || '').trim().slice(0, 120);
-            return { unitIdentifiers: Array.isArray(item.unitIdentifiers) ? item.unitIdentifiers.map((value: unknown) => String(value).trim().toUpperCase()) : [], id: product.id, name: String(offline ? item.name || product.name : product.name), barcode, sku, qty, price, originalPrice, discount: originalPrice - price, isGift: price === 0, stockDeducted: qty, cost: offline ? readSaleCostToken(item.valuationRef,item.id,actor.businessId,source.createdAt) : product.cost == null ? null : Number(product.cost) };
+            if (policy.blockBelowCost && (terms.cost==null || price<Number(terms.cost))) throw new SaleValidationError('El precio no cumple la política de venta del negocio.',409);
+            const barcode = String(terms.barcode || '').trim().slice(0, 120);
+            const sku = String(terms.sku || '').trim().slice(0, 120);
+            const priorCost = offline && !terminal ? readSaleCostToken(item.valuationRef, item.id, actor.businessId, source.createdAt) : null;
+            if (offline && !terminal && priorCost == null) throw new SaleValidationError('La venta anterior carece de una referencia de costo verificable y se conserva para revisión.',409);
+            return { unitIdentifiers: Array.isArray(item.unitIdentifiers) ? item.unitIdentifiers.map((value: unknown) => String(value).trim().toUpperCase()) : [], id: product.id, name: String(terms.name), barcode, sku, qty, price, originalPrice, discount: originalPrice - price, isGift: price === 0, stockDeducted: qty, cost: priorCost ?? (terms.cost == null ? null : Number(terms.cost)) };
           }).filter((item: any) => item.qty > 0 && item.name);
           if (items.some((item: any) => item.id == null) || new Set(items.map((item: any) => String(item.id))).size !== items.length) {
             throw new SaleValidationError('Los productos de la venta deben tener identificaciones únicas.');
@@ -1071,6 +1178,10 @@ export async function POST(request: Request) {
           const paymentMethods = ['Efectivo', 'Tarjeta', 'Transferencia'];
           const requestedBreakdown = source.paymentBreakdown && typeof source.paymentBreakdown === 'object' ? source.paymentBreakdown : { [String(source.payment || 'Efectivo')]: total };
           // A gift sale has a valid zero total and therefore does not require a payment method.
+          if (terminal && (Object.entries(requestedBreakdown).some(([method, amount]) => !paymentMethods.includes(method) || !Number.isSafeInteger(amount) || Number(amount)<0) ||
+            ((Number(requestedBreakdown.Tarjeta) > 0 || Number(requestedBreakdown.Transferencia) > 0) && source.paymentVerification !== 'manual'))) {
+            throw new SaleValidationError('Confirma que el medio distinto de efectivo se registró manualmente.',400);
+          }
           const paymentBreakdown = total === 0 ? {} : Object.fromEntries(paymentMethods.map(method => [method, saleAmount(requestedBreakdown[method])] as const).filter(([, amount]) => amount > 0));
           const paymentTotal = Object.values(paymentBreakdown).reduce((sum: number, amount: any) => sum + Number(amount), 0);
           if (paymentTotal !== total || (total > 0 && !Object.keys(paymentBreakdown).length)) throw new SaleValidationError('Los medios de pago deben sumar exactamente el total de la venta.', 400);
@@ -1092,7 +1203,11 @@ export async function POST(request: Request) {
           const cashDue = Number(paymentBreakdown.Efectivo || 0);
           const tendered = Number(source.cashTendered);
           const recordedCash = cashDue > 0 && Number.isSafeInteger(tendered) && tendered >= cashDue ? { cashTendered: tendered, change: tendered - cashDue } : {};
-          const sale = { clientId, number: saleNumber, createdAt, date: String(source.date || createdAt.slice(0, 10)), payment, paymentBreakdown, total, items, shiftId, actorName: actor.name, actorUserId: actor.id, syncedAt: now(), ...recordedCash };
+          const offlineOrigin = terminal ? {
+            terminalId: entry.terminalId, catalogVersion: entry.catalogVersion, offlineSequence: entry.sequence,
+            paymentVerification: Number(paymentBreakdown.Tarjeta || paymentBreakdown.Transferencia || 0) > 0 ? 'manual' : 'cash',
+          } : {};
+          const sale = { clientId, number: saleNumber, createdAt, date: terminal ? serviceDay(createdAt) : String(source.date || createdAt.slice(0, 10)), payment, paymentBreakdown, total, items, shiftId, actorName: actor.name, actorUserId: actor.id, syncedAt: now(), ...offlineOrigin, ...recordedCash };
           syncedSales.push(sale);
           const quantities = new Map(items.map((item: any) => [String(item.id), item.stockDeducted]));
           for (const item of items) {
@@ -1103,13 +1218,14 @@ export async function POST(request: Request) {
           savedSales.unshift(sale);
           const units = items.reduce((sum: number, item: any) => sum + item.qty, 0);
           const cashAmount = Number(paymentBreakdown.Efectivo || 0), cardAmount = Number(paymentBreakdown.Tarjeta || 0), transferAmount = Number(paymentBreakdown.Transferencia || 0);
-          await db.prepare("UPDATE pos_cash_shifts SET cash_sales=cash_sales+?,card_sales=card_sales+?,transfer_sales=transfer_sales+?,sales_count=sales_count+1,units_sold=units_sold+? WHERE business_id=? AND id=? AND status='open'").bind(cashAmount, cardAmount, transferAmount, units, actor.businessId, shiftId).run();
+          await db.prepare("UPDATE pos_cash_shifts SET cash_sales=cash_sales+?,card_sales=card_sales+?,transfer_sales=transfer_sales+?,sales_count=sales_count+1,units_sold=units_sold+? WHERE business_id=? AND id=? AND status IN ('open','parked')").bind(cashAmount, cardAmount, transferAmount, units, actor.businessId, shiftId).run();
           await db.prepare('INSERT INTO pos_synced_sales (business_id, client_id, sale_number, payload, synced_at) VALUES (?, ?, ?, ?, ?) RETURNING client_id').bind(actor.businessId, clientId, saleNumber, JSON.stringify(sale), now()).run();
           const originalTotal = items.reduce((sum: number,item: any) => sum + item.originalPrice * item.qty,0);
           const discountPercent = originalTotal ? items.reduce((sum: number,item: any)=>sum+(item.originalPrice-item.price)*item.qty,0)*100/originalTotal : 0;
           if (discountPercent > 0 && discountPercent > (await notificationSettings(db,actor.businessId)).discountPercent) {
             await notificationEvent(db,actor,'warning','Descuento elevado',`Descuento de ${discountPercent.toFixed(1)} % en la venta.`,'venta',saleNumber,'discount:'+saleNumber).run();
           }
+          if (terminal) await recordOfflineSale(db, authorized, entry, clientId);
           synced.push({ clientId, number: saleNumber });
           applied += 1;
         }
@@ -1118,9 +1234,16 @@ export async function POST(request: Request) {
         if (applied) await db.prepare('UPDATE pos_business_state SET products=?, sales=?, categories=?, category_catalog_version=1, updated_at=? WHERE business_id=?').bind(JSON.stringify(products), JSON.stringify(savedSales), JSON.stringify(categories), updatedAt, actor.businessId).run();
         return { syncedSales, businessState: { products, sales: canReadSales(actor) ? savedSales : [], categories, receiptSettings: receiptSettings(JSON.parse(state?.receipt_settings || '{}')), synced, updatedAt } };
       });
+      if (result.rejected) return json({ rejected: result.rejected });
       return json(businessPayload({ ok: true, ...result, cashShift: await activeCashShift(actor) }, actor));
     } catch (error) {
-      if (error instanceof SaleValidationError) return json({ error: error.message }, error.status);
+      if (error instanceof SaleValidationError || error instanceof OfflineTerminalError) {
+        const entry = incoming[0];
+        const clientId = String(entry?.clientId || '');
+        const reviewPending = incoming.length === 1 && entry?.offline === true && entry.terminalId && clientId
+          ? await registerOfflineConflict(actor, entry, clientId, error.message) : false;
+        return json({ error: error.message, reviewPending, ...(error instanceof OfflineTerminalError ? { code: error.code } : {}) }, error.status);
+      }
       throw error;
     }
   }
@@ -1198,7 +1321,7 @@ export async function POST(request: Request) {
       const voidedAt = now();
       const cash = amountsByMethod.Efectivo || 0;
       const shift = cash > 0
-        ? await db.prepare("SELECT * FROM pos_cash_shifts WHERE business_id=? AND status='open' ORDER BY id DESC LIMIT 1 FOR UPDATE").bind(actor.businessId).first<any>()
+        ? await db.prepare("SELECT * FROM pos_cash_shifts WHERE business_id=? AND status='open' AND parked_at IS NULL AND reconciliation_started_at IS NULL ORDER BY id DESC LIMIT 1 FOR UPDATE").bind(actor.businessId).first<any>()
         : null;
       const cashStatus = cash === 0 ? 'not_applicable' : !shift ? 'unassigned' : cash > expectedCash(shift) ? 'insufficient' : 'registered';
       const cashShiftId = cashStatus === 'registered' ? shift.id : null;
@@ -1241,18 +1364,22 @@ export async function POST(request: Request) {
     if (!Number.isSafeInteger(initialPayment) || initialPayment < 0 || !['Efectivo','Tarjeta','Transferencia'].includes(initialMethod)) return json({error:'Abono inicial no válido.'},400);
     if (initialPayment>0 && !allowsOperation(actor,'Registrar pagos de reparaciones')) return json({error:'No tienes permiso para registrar el abono inicial.'},403);
     const hasQuote = data.estimatedTotal !== undefined && data.estimatedTotal !== null && String(data.estimatedTotal).trim() !== '';
+    if (hasQuote && !allowsOperation(actor,'Definir valores de reparación')) return json({error:'No tienes permiso para definir una cotización.'},403);
+    if (Number(data.finalTotal || 0) > 0 && !allowsOperation(actor,'Definir valores de reparación')) return json({error:'No tienes permiso para definir el valor final.'},403);
+    if (actor.role !== 'owner' && Number(data.partsCost || 0) > 0) return json({error:'Registra los costos de repuestos desde la orden, con el permiso correspondiente.'},403);
     if (hasQuote && (!Number.isSafeInteger(Number(data.estimatedTotal)) || Number(data.estimatedTotal) < 0 || Number(data.estimatedTotal) > 2147483647)) return json({error:'Ingresa un valor estimado válido en pesos.'},400);
     const promised = String(data.estimatedDeliveryAt || '');
     if (promised && !Number.isFinite(Date.parse(promised))) return json({error:'Fecha de entrega no válida.'},400);
     const createdAt = now(), clientRef = String(data.clientId || '').trim() || null;
     if (clientRef) { const previous = await env.DB.prepare('SELECT id,order_number FROM pos_service_orders WHERE business_id=? AND client_ref=?').bind(actor.businessId, clientRef).first<any>(); if (previous) return json({ order: { id: previous.id, order_number: previous.order_number }, alreadyCreated: true, cashShift: await activeCashShift(actor) }); }
     const result = await env.DB.transaction(async db => {
+      await keepAuthorized(request,db,actor);
       await db.prepare("SELECT pg_advisory_xact_lock(781234)").first();
       if (clientRef) {
         const previous = await db.prepare('SELECT id,order_number FROM pos_service_orders WHERE business_id=? AND client_ref=?').bind(actor.businessId, clientRef).first<any>();
         if (previous) return {id:previous.id,orderNumber:previous.order_number};
       }
-      const cashShift = initialPayment > 0 ? await db.prepare("SELECT id FROM pos_cash_shifts WHERE business_id=? AND status='open' ORDER BY id DESC LIMIT 1 FOR UPDATE").bind(actor.businessId).first<any>() : null;
+      const cashShift = initialPayment > 0 ? await db.prepare("SELECT id FROM pos_cash_shifts WHERE business_id=? AND status='open' AND parked_at IS NULL AND reconciliation_started_at IS NULL ORDER BY id DESC LIMIT 1 FOR UPDATE").bind(actor.businessId).first<any>() : null;
       if (initialPayment > 0 && !cashShift) throw new Error('Abre caja antes de registrar un abono.');
       const next = await db.prepare('SELECT COALESCE(MAX(id),0)+1 AS number FROM pos_service_orders WHERE business_id=?').bind(actor.businessId).first<any>();
       const orderNumber = String(Number(next?.number || 1)).padStart(3, '0');
@@ -1296,11 +1423,13 @@ export async function POST(request: Request) {
     const owner = await current(request); if (!owner || owner.role !== 'owner') return json({ error: 'Solo el propietario puede agregar trabajadores.' }, 403);
     const name=String(data.name||'').trim(),position=String(data.position||'').trim(),isTechnician=position==='Técnico'||Boolean(data.isTechnician); if(!name)return json({error:'Escribe el nombre del trabajador.'},400);
     const result=await env.DB.transaction(async db=>{
+    await keepAuthorized(request,db,owner);
     const result=await db.prepare('INSERT INTO pos_employees (business_id,name,phone,document,position,is_technician,active,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)').bind(owner.businessId,name,String(data.phone||'').trim(),String(data.document||'').trim(),position,isTechnician?1:0,data.active===false?0:1,now(),now()).run();
     if (isTechnician) {
       const config=await db.prepare('SELECT technician_commission_percent FROM pos_service_settings WHERE business_id=?').bind(owner.businessId).first<{technician_commission_percent:number}>();
-      if(config) await db.prepare('INSERT INTO pos_service_technician_commissions (business_id,technician_id,commission_percent,updated_by_name,updated_at) VALUES (?,?,?,?,?)').bind(owner.businessId,result.meta.last_row_id,config.technician_commission_percent,owner.name,now()).run();
+      if(config) await db.prepare('INSERT INTO pos_service_technician_commissions (business_id,technician_id,commission_percent,updated_by_name,updated_at) VALUES (?,?,?,?,?) RETURNING technician_id').bind(owner.businessId,result.meta.last_row_id,config.technician_commission_percent,owner.name,now()).run();
     }
+    await db.prepare('INSERT INTO pos_admin_activity (business_id,actor_id,target_id,action,created_at) VALUES (?,?,?,?,?)').bind(owner.businessId,owner.id,result.meta.last_row_id,'create-employee',now()).run();
     await notificationEvent(db,owner,'info','Trabajador registrado','Se agregó un trabajador al equipo.','equipo',String(result.meta.last_row_id),'employee:'+result.meta.last_row_id).run();
     return result;
     });
@@ -1308,8 +1437,18 @@ export async function POST(request: Request) {
   }
   if (data.action === 'update-employee') {
     const owner = await current(request); if (!owner || owner.role !== 'owner') return json({ error: 'Solo el propietario puede editar trabajadores.' }, 403);
-    const id=Number(data.employeeId),name=String(data.name||'').trim(),position=String(data.position||'').trim(),isTechnician=position==='Técnico'||Boolean(data.isTechnician); if(!id||!name)return json({error:'Datos del trabajador incompletos.'},400);
-    await env.DB.prepare('UPDATE pos_employees SET name=?,phone=?,document=?,position=?,is_technician=?,active=?,updated_at=? WHERE business_id=? AND id=?').bind(name,String(data.phone||'').trim(),String(data.document||'').trim(),position,isTechnician?1:0,data.active===false?0:1,now(),owner.businessId,id).run(); return json({ok:true});
+    const id=Number(data.employeeId),name=String(data.name||'').trim(),position=String(data.position||'').trim(),isTechnician=position==='Técnico'||Boolean(data.isTechnician);
+    if (!Number.isSafeInteger(id) || id<1 || !name) return json({error:'Datos del trabajador incompletos.'},400);
+    const updated=await env.DB.transaction(async db=>{
+      await keepAuthorized(request,db,owner);
+      const stamp=now();
+      const employee=await db.prepare('UPDATE pos_employees SET name=?,phone=?,document=?,position=?,is_technician=?,updated_at=? WHERE business_id=? AND id=? RETURNING id').bind(name,String(data.phone||'').trim(),String(data.document||'').trim(),position,isTechnician?1:0,stamp,owner.businessId,id).first();
+      if (!employee) return false;
+      if (isTechnician) await db.prepare('INSERT INTO pos_service_technician_commissions (business_id,technician_id,commission_percent,updated_by_name,updated_at) SELECT business_id,?,technician_commission_percent,?,? FROM pos_service_settings WHERE business_id=? ON CONFLICT (technician_id) DO NOTHING RETURNING technician_id').bind(id,owner.name,stamp,owner.businessId).run();
+      await db.prepare('INSERT INTO pos_admin_activity (business_id,actor_id,target_id,action,created_at) VALUES (?,?,?,?,?)').bind(owner.businessId,owner.id,id,'update-employee',stamp).run();
+      return true;
+    });
+    return updated?json({ok:true}):json({error:'Trabajador no disponible en este negocio.'},404);
   }
   if (data.action === 'delete-employee' || data.action === 'reactivate-employee') {
     const owner=await current(request);
@@ -1319,10 +1458,18 @@ export async function POST(request: Request) {
     const active=data.action==='reactivate-employee';
     const stamp=now();
     const updated=await env.DB.transaction(async db=>{
+      await keepAuthorized(request,db,owner);
       const employee=await db.prepare('SELECT active FROM pos_employees WHERE business_id=? AND id=? FOR UPDATE').bind(owner.businessId,employeeId).first<{active:number}>();
       if(!employee)return false;
       if (Boolean(employee.active)===active) return true;
       await db.prepare('UPDATE pos_employees SET active=?,updated_at=? WHERE business_id=? AND id=?').bind(active?1:0,stamp,owner.businessId,employeeId).run();
+      if (!active) {
+        const worker=await db.prepare("UPDATE pos_users SET disabled_at=COALESCE(disabled_at,?) WHERE business_id=? AND employee_id=? AND role='worker' RETURNING id").bind(stamp,owner.businessId,employeeId).first<{id:number}>();
+        if (worker) {
+          await db.prepare('DELETE FROM pos_sessions WHERE business_id=? AND user_id=?').bind(owner.businessId,worker.id).run();
+          await db.prepare('INSERT INTO pos_admin_activity (business_id,actor_id,target_id,action,created_at) VALUES (?,?,?,?,?)').bind(owner.businessId,owner.id,worker.id,'disable-worker',stamp).run();
+        }
+      }
       await db.prepare('INSERT INTO pos_admin_activity (business_id,actor_id,target_id,action,created_at) VALUES (?,?,?,?,?)').bind(owner.businessId,owner.id,employeeId,active?'reactivate-employee':'disable-employee',stamp).run();
       if (!active) await notificationEvent(db,owner,'info','Trabajador desactivado','Se desactivó un trabajador del equipo.','equipo',String(employeeId)).run();
       return true;
@@ -1333,10 +1480,20 @@ export async function POST(request: Request) {
     const actor = await current(request);
     if (!allowsOperation(actor,'Procesar reparaciones')) return json({error:'No tienes permiso para realizar esta operación.'},403); if (!actor || !canUseServices(actor)) return json({ error: 'No tienes permiso para asignar técnicos.' }, 403);
     const orderId = Number(data.orderId), technicianId = Number(data.technicianUserId);
-    const technician = await env.DB.prepare("SELECT id,name FROM pos_employees WHERE business_id=? AND id=? AND is_technician=1 AND active=1").bind(actor.businessId,technicianId).first<any>(); if (!technician) return json({ error: 'Selecciona un técnico válido.' }, 400);
-    const order = await env.DB.prepare('SELECT order_number,commission_status FROM pos_service_orders WHERE business_id=? AND id=?').bind(actor.businessId,orderId).first<any>(); if (!order) return json({ error: 'No encontramos esa orden.' }, 404);
-    if (['pending','paid'].includes(order.commission_status)) return json({ error: 'La orden ya fue liquidada y no permite cambiar el técnico.' }, 409);
-    const changedAt=now(); await env.DB.batch([env.DB.prepare("UPDATE pos_service_orders SET technician_user_id=?,technician_name=?,commission_status='not_applicable',updated_at=? WHERE business_id=? AND id=?").bind(technician.id,technician.name,changedAt,actor.businessId,orderId),env.DB.prepare("INSERT INTO pos_service_order_events (business_id,order_id,event_type,note,actor_name,created_at) VALUES (? ,?,'Asignación',?,?,?)").bind(actor.businessId,orderId,`Técnico asignado: ${technician.name}.`,actor.name,changedAt)]);
+    if (!Number.isSafeInteger(orderId) || orderId<1 || !Number.isSafeInteger(technicianId) || technicianId<1) return json({error:'Orden o técnico inválido.'},400);
+    const failure=await env.DB.transaction(async db=>{
+      await keepAuthorized(request,db,actor);
+      const order = await db.prepare('SELECT status,commission_status,technician_user_id FROM pos_service_orders WHERE business_id=? AND id=? FOR UPDATE').bind(actor.businessId,orderId).first<any>();
+      if (!order) return {error:'No encontramos esa orden.',status:404};
+      if (['Entregado','Cancelado','Sin reparación'].includes(order.status) || ['pending','paid'].includes(order.commission_status)) return {error:'La orden ya está cerrada o liquidada.',status:409};
+      const technician = await db.prepare("SELECT id,name FROM pos_employees WHERE business_id=? AND id=? AND is_technician=1 AND active=1 FOR SHARE").bind(actor.businessId,technicianId).first<any>();
+      if (!technician) return {error:'Selecciona un técnico válido.',status:400};
+      if (Number(order.technician_user_id)===technicianId) return null;
+      const changedAt=now();
+      await db.batch([db.prepare("UPDATE pos_service_orders SET technician_user_id=?,technician_name=?,commission_status='not_applicable',updated_at=? WHERE business_id=? AND id=?").bind(technician.id,technician.name,changedAt,actor.businessId,orderId),db.prepare("INSERT INTO pos_service_order_events (business_id,order_id,event_type,note,actor_name,created_at) VALUES (? ,?,'Asignación',?,?,?)").bind(actor.businessId,orderId,`Técnico asignado: ${technician.name}.`,actor.name,changedAt)]);
+      return null;
+    });
+    if (failure) return json({error:failure.error},failure.status);
     return json({ ok: true });
   }
   if (data.action === 'save-service-technician-commission') {
@@ -1404,6 +1561,7 @@ export async function POST(request: Request) {
     const reason = String(data.reason || '').trim();
     if (!Number.isSafeInteger(orderId) || orderId < 1 || !Number.isSafeInteger(quantity) || quantity < 1 || quantity > 1000000 || !/^[a-zA-Z0-9-]{16,80}$/.test(requestId) || !Number.isSafeInteger(movementId) || movementId < 0 || reason.length > 500 || (movementId && (data.returnedPhysically !== true || !reason))) return json({ error: 'Verifica la cantidad y confirma el retorno físico cuando corresponda.' }, 400);
     const result = await env.DB.transaction(async db => {
+      await keepAuthorized(request,db,actor);
       const order = await db.prepare('SELECT id,status,order_number FROM pos_service_orders WHERE business_id=? AND id=? FOR UPDATE').bind(actor.businessId,orderId).first<any>();
       if (!order) return { status: 404, error: 'No encontramos esa orden.' };
       const state = await db.prepare('SELECT products,sales,categories,receipt_settings,updated_at FROM pos_business_state WHERE business_id=? FOR UPDATE').bind(actor.businessId).first<any>();
@@ -1440,27 +1598,34 @@ export async function POST(request: Request) {
   if (data.action === 'process-service-order') {
     const actor = await current(request);
     if (!allowsOperation(actor,'Procesar reparaciones')) return json({error:'No tienes permiso para realizar esta operación.'},403); if (!actor || !canUseServices(actor)) return json({ error: 'No tienes permiso para procesar órdenes.' }, 403);
+    if (data.markReady===true && !allowsOperation(actor,'Finalizar reparaciones')) return json({error:'No tienes permiso para dejar equipos listos.'},403);
+    const maySetValue=allowsOperation(actor,'Definir valores de reparación');
+    const mayEditParts=allowsOperation(actor,'Registrar repuestos comprados');
+    if (!mayEditParts && data.parts !== undefined) return json({error:'No tienes permiso para registrar repuestos comprados.'},403);
     const id = Number(data.orderId); if (!Number.isInteger(id) || id < 1) return json({ error: 'Orden no válida.' }, 400);
     const failure = await env.DB.transaction(async db => {
-      const order = await db.prepare('SELECT order_number,status,commission_status FROM pos_service_orders WHERE business_id=? AND id=? FOR UPDATE').bind(actor.businessId,id).first<any>(); if (!order) return { error: 'No encontramos esa orden.', status: 404 };
+      await keepAuthorized(request,db,actor);
+      const order = await db.prepare('SELECT order_number,status,commission_status,final_total,parts_cost FROM pos_service_orders WHERE business_id=? AND id=? FOR UPDATE').bind(actor.businessId,id).first<any>(); if (!order) return { error: 'No encontramos esa orden.', status: 404 };
       if(['Entregado','Cancelado','Sin reparación'].includes(order.status))return { error: 'Esta orden ya está cerrada.', status: 409 };
       const technicianId=Number(data.technicianUserId||0),technician=await db.prepare("SELECT id,name FROM pos_employees WHERE business_id=? AND id=? AND is_technician=1 AND active=1").bind(actor.businessId,technicianId).first<any>();
       if(!technician)return { error: 'Selecciona el técnico activo que realizó la reparación.', status: 400 };
       if(['pending','paid'].includes(order.commission_status))return { error: 'Esta orden ya generó una comisión y no permite cambiar de técnico.', status: 409 };
       const diagnosis=String(data.diagnosis||'').trim(), report=String(data.technicalReport||'').trim(), parts=String(data.partsUsed||'').trim();
       const suppliedParts=(Array.isArray(data.parts)?data.parts:[]).map((item:any)=>({amount:Math.max(0,Math.round(Number(item?.amount)||0)),paymentMethod:['Efectivo','Tarjeta','Transferencia','Crédito','Otro'].includes(String(item?.paymentMethod))?String(item.paymentMethod):'Efectivo',supplier:String(item?.supplier||'').trim().slice(0,160),note:String(item?.note||'').trim().slice(0,500)})).filter((item:any)=>item.amount>0);
-      const finalTotal=Math.max(0,Math.round(Number(data.finalTotal)||0));
-      const storedParts = !maySeeCost(actor) ? await db.prepare('SELECT amount FROM pos_service_parts WHERE business_id=? AND order_id=?').bind(actor.businessId,id).all<{amount:number}>() : null;
-      const retainParts = Boolean(storedParts?.results.length);
-      if (retainParts && suppliedParts.length) return {error:'Los repuestos comprados de esta orden ya están registrados. El propietario puede corregirlos.',status:409};
-      const partsCost = (retainParts ? storedParts!.results : suppliedParts).reduce((total:number,item:any)=>total+Number(item.amount),0);
+      const currentValue=Number(order.final_total || 0);
+      const finalTotal=data.finalTotal===undefined ? currentValue : Number(data.finalTotal);
+      if (!Number.isSafeInteger(finalTotal) || finalTotal<0 || finalTotal>2147483647) return {error:'Ingresa un valor final válido.',status:400};
+      if (!maySetValue && finalTotal!==currentValue) return {error:'No tienes permiso para definir el valor final.',status:403};
+      const storedParts = mayEditParts && !maySeeCost(actor) ? await db.prepare('SELECT 1 FROM pos_service_parts WHERE business_id=? AND order_id=? LIMIT 1').bind(actor.businessId,id).first() : null;
+      if (storedParts && suppliedParts.length) return {error:'Los repuestos comprados de esta orden ya están registrados. El propietario puede corregirlos.',status:409};
+      const replaceParts=mayEditParts && Array.isArray(data.parts) && !storedParts;
+      const partsCost=suppliedParts.reduce((total:number,item:any)=>total+item.amount,0);
       if (!diagnosis && !report) return { error: 'Registra el diagnóstico o el trabajo técnico realizado.', status: 400 };
       if(data.markReady===true&&finalTotal<=0)return { error: 'Registra el valor final real antes de dejar el equipo listo.', status: 400 };
       const changedAt=now();
       await db.batch([
-        db.prepare("UPDATE pos_service_orders SET technician_user_id=?,technician_name=?,commission_status='not_applicable',diagnosis=?,technical_report=?,parts_used=?,repair_completed_at=CASE WHEN ?=1 THEN ? ELSE repair_completed_at END,final_total=?,parts_cost=?+(SELECT ROUND(COALESCE(SUM(CASE WHEN source_id IS NULL THEN quantity*unit_cost ELSE -quantity*unit_cost END),0)) FROM pos_service_stock_movements WHERE business_id=? AND order_id=?),updated_at=? WHERE business_id=? AND id=?").bind(technician.id,technician.name,diagnosis,report,parts,data.markReady===true?1:0,changedAt,finalTotal,partsCost,actor.businessId,id,changedAt,actor.businessId,id),
-        ...(retainParts ? [] : [db.prepare('DELETE FROM pos_service_parts WHERE business_id=? AND order_id=?').bind(actor.businessId,id)]),
-        ...suppliedParts.map((item:any)=>db.prepare('INSERT INTO pos_service_parts (business_id,order_id,amount,payment_method,supplier,note,actor_name,created_at) VALUES (?,?,?,?,?,?,?,?)').bind(actor.businessId,id,item.amount,item.paymentMethod,item.supplier,item.note,actor.name,changedAt)),
+        db.prepare("UPDATE pos_service_orders SET technician_user_id=?,technician_name=?,commission_status='not_applicable',diagnosis=?,technical_report=?,parts_used=?,repair_completed_at=CASE WHEN ? THEN ? ELSE repair_completed_at END,final_total=?,parts_cost=CASE WHEN ? THEN ?+(SELECT ROUND(COALESCE(SUM(CASE WHEN source_id IS NULL THEN quantity*unit_cost ELSE -quantity*unit_cost END),0)) FROM pos_service_stock_movements WHERE business_id=? AND order_id=?) ELSE parts_cost END,updated_at=? WHERE business_id=? AND id=?").bind(technician.id,technician.name,diagnosis,report,parts,data.markReady===true,changedAt,finalTotal,replaceParts,partsCost,actor.businessId,id,changedAt,actor.businessId,id),
+        ...(replaceParts ? [db.prepare('DELETE FROM pos_service_parts WHERE business_id=? AND order_id=?').bind(actor.businessId,id),...suppliedParts.map((item:any)=>db.prepare('INSERT INTO pos_service_parts (business_id,order_id,amount,payment_method,supplier,note,actor_name,created_at) VALUES (?,?,?,?,?,?,?,?)').bind(actor.businessId,id,item.amount,item.paymentMethod,item.supplier,item.note,actor.name,changedAt))] : []),
         db.prepare("INSERT INTO pos_service_order_events (business_id,order_id,event_type,note,actor_name,created_at) VALUES (? ,?,'Proceso técnico',?,?,?)").bind(actor.businessId,id,`${technician.name} tomó la orden y registró la reparación terminada. La comisión queda pendiente hasta la entrega al cliente.`,actor.name,changedAt),
         ...(data.markReady===true?[db.prepare("UPDATE pos_service_orders SET status='Reparado / listo para entregar' WHERE business_id=? AND id=?").bind(actor.businessId,id),db.prepare("INSERT INTO pos_service_order_events (business_id,order_id,event_type,to_status,note,actor_name,created_at) VALUES (? ,?,'Cambio de estado','Reparado / listo para entregar',?,?,?)").bind(actor.businessId,id,'Proceso técnico completado.',actor.name,changedAt)]:[]),
       ]);
@@ -1471,12 +1636,13 @@ export async function POST(request: Request) {
   }
   if (data.action === 'update-service-status') {
     const actor = await current(request);
-    if (!allowsOperation(actor,'Cambiar estado de órdenes')) return json({error:'No tienes permiso para realizar esta operación.'},403); if (!actor || !canUseServices(actor)) return json({ error: 'No tienes permiso para cambiar el estado.' }, 403);
     const id = Number(data.orderId), status = String(data.status || ''), note = String(data.note || '').trim();
+    if (!actor || !allowsOperation(actor,status==='Entregado'?'Entregar equipos':'Cambiar estado de órdenes')) return json({error:'No tienes permiso para actualizar la orden a ese estado.'},403);
     if (!Number.isInteger(id) || !serviceStatuses.includes(status)) return json({ error: 'Orden o estado no válido.' }, 400);
     if(status==='Reparado / listo para entregar')return json({error:'Completa el formulario de reparación para dejar el equipo listo.'},409);
     if (['Cancelado','Sin reparación'].includes(status) && !note) return json({ error: 'Debes explicar por qué la orden queda en ese estado.' }, 400);
     const failure = await env.DB.transaction(async db => {
+      await keepAuthorized(request,db,actor);
       await db.prepare('SELECT id FROM pos_service_orders WHERE business_id=? AND id=? FOR UPDATE').bind(actor.businessId,id).first();
       const order = await db.prepare('SELECT order_number,status,technician_user_id,technician_name,final_total,estimated_total,parts_cost,commission_status,COALESCE((SELECT SUM(amount) FROM pos_service_payments WHERE business_id=pos_service_orders.business_id AND order_id=pos_service_orders.id),0) AS paid_total FROM pos_service_orders WHERE business_id=? AND id=?').bind(actor.businessId,id).first<any>(); if (!order) return { error: 'No encontramos esa orden.', status: 404 };
       if (status === order.status) return null;
@@ -1494,7 +1660,7 @@ export async function POST(request: Request) {
       if(status==='Entregado'&&!['Efectivo','Tarjeta','Transferencia'].includes(paymentMethod)) return { error: 'Selecciona un medio de pago válido.', status: 400 };
       const outstanding=Math.max(0,finalTotal-Number(order.paid_total||0));
       if(status==='Entregado' && outstanding>0 && !allowsOperation(actor,'Registrar pagos de reparaciones')) return {error:'El saldo debe ser registrado por una cuenta autorizada antes de entregar.',status:403};
-      const shift=status==='Entregado'&&outstanding>0?await db.prepare("SELECT id FROM pos_cash_shifts WHERE business_id=? AND status='open' ORDER BY id DESC LIMIT 1 FOR UPDATE").bind(actor.businessId).first<any>():null;
+      const shift=status==='Entregado'&&outstanding>0?await db.prepare("SELECT id FROM pos_cash_shifts WHERE business_id=? AND status='open' AND parked_at IS NULL AND reconciliation_started_at IS NULL ORDER BY id DESC LIMIT 1 FOR UPDATE").bind(actor.businessId).first<any>():null;
       if(status==='Entregado'&&outstanding>0&&!shift)return { error: 'Abre la caja antes de entregar para registrar automáticamente el pago.', status: 409 };
       const updates:any[]=[db.prepare("UPDATE pos_service_orders SET status=?,updated_at=?,delivered_at=CASE WHEN ?='Entregado' THEN ? ELSE delivered_at END,final_total=CASE WHEN ?='Entregado' THEN ? ELSE final_total END,parts_cost=CASE WHEN ?='Entregado' THEN ? ELSE parts_cost END,delivery_recipient=CASE WHEN ?='Entregado' THEN ? ELSE delivery_recipient END,delivery_document=CASE WHEN ?='Entregado' THEN ? ELSE delivery_document END,delivery_notes=CASE WHEN ?='Entregado' THEN ? ELSE delivery_notes END WHERE business_id=? AND id=?").bind(status,changedAt,status,changedAt,status,finalTotal,status,deliveredPartsCost,status,recipient,status,recipientDocument,status,deliveryNotes,actor.businessId,id),db.prepare("INSERT INTO pos_service_order_events (business_id,order_id,event_type,from_status,to_status,note,actor_name,created_at) VALUES (?,?,'Cambio de estado',?,?,?,?,?)").bind(actor.businessId,id,order.status,status,note,actor.name,changedAt)];
       if(status==='Entregado') updates.push(db.prepare("INSERT INTO pos_service_order_events (business_id,order_id,event_type,note,actor_name,created_at) VALUES (?,?,'Salida / entrega',?,?,?)").bind(actor.businessId,id,`Equipo entregado a ${recipient}${recipientDocument?` · Documento: ${recipientDocument}`:''}${deliveryNotes?` · ${deliveryNotes}`:''}.`,actor.name,changedAt));
@@ -1516,7 +1682,7 @@ export async function POST(request: Request) {
       const order=await db.prepare("SELECT order_number,technician_name,commission_amount,commission_status,status,final_total FROM pos_service_orders WHERE business_id=? AND id=?").bind(owner.businessId,orderId).first<any>(); if(!order)return json({error:'No encontramos esa orden.'},404); if(order.commission_status!=='pending')return json({error:'Esta comisión no está pendiente.'},409);
       const payments = await db.prepare('SELECT COALESCE(SUM(amount),0) AS total FROM pos_service_payments WHERE business_id=? AND order_id=?').bind(owner.businessId,orderId).first<any>();
       if (order.status !== 'Entregado' || Number(payments?.total || 0) < Number(order.final_total || 0)) return json({error:'La reparación todavía no está entregada y cobrada.'},409);
-      const shift=await db.prepare("SELECT * FROM pos_cash_shifts WHERE business_id=? AND status='open' ORDER BY id DESC LIMIT 1 FOR UPDATE").bind(owner.businessId).first<any>(); if(!shift)return json({error:'Abre la caja para registrar el pago de la comisión.'},409); const paidAt=now(),amount=Number(order.commission_amount||0),reason=`Comisión ${order.order_number} · ${order.technician_name}`;
+      const shift=await db.prepare("SELECT * FROM pos_cash_shifts WHERE business_id=? AND status='open' AND parked_at IS NULL AND reconciliation_started_at IS NULL ORDER BY id DESC LIMIT 1 FOR UPDATE").bind(owner.businessId).first<any>(); if(!shift)return json({error:'Abre la caja para registrar el pago de la comisión.'},409); const paidAt=now(),amount=Number(order.commission_amount||0),reason=`Comisión ${order.order_number} · ${order.technician_name}`;
       if (amount > expectedCash(shift)) return json({error:"No hay suficiente efectivo para pagar la comisión."},409);
       await db.batch([db.prepare("UPDATE pos_service_orders SET commission_status='paid',commission_paid_at=?,commission_paid_by_name=?,updated_at=? WHERE business_id=? AND id=?").bind(paidAt,owner.name,paidAt,owner.businessId,orderId),db.prepare("INSERT INTO pos_cash_movements (business_id,shift_id,type,amount,reason,actor_name,created_at) VALUES (? ,?,'out',?,?,?,?)").bind(owner.businessId,shift.id,amount,reason,owner.name,paidAt),db.prepare("UPDATE pos_cash_shifts SET cash_outs=cash_outs+? WHERE business_id=? AND id=?").bind(amount,owner.businessId,shift.id),db.prepare("INSERT INTO pos_service_order_events (business_id,order_id,event_type,note,actor_name,created_at) VALUES (?,?,'Pago de comisión',?,?,?)").bind(owner.businessId,orderId,`${cop(amount)} pagados a ${order.technician_name}.`,owner.name,paidAt)]);
       return null;
@@ -1531,6 +1697,7 @@ export async function POST(request: Request) {
     if (!requestRef || requestRef.length > 100) return json({error:'Referencia de pago no válida.'},400);
     if (!Number.isInteger(id) || !Number.isFinite(amount) || amount <= 0 || !['Efectivo','Tarjeta','Transferencia'].includes(method)) return json({ error: 'Completa un pago válido.' }, 400);
     const failure = await env.DB.transaction(async db => {
+      await keepAuthorized(request,db,actor);
       const order = await db.prepare('SELECT order_number,status,final_total,estimated_total FROM pos_service_orders WHERE id=? AND business_id=? FOR UPDATE').bind(id,actor.businessId).first<any>(); if (!order) return { error: 'No encontramos esa orden.', status: 404 };
       if (requestRef) {
         const previous = await db.prepare('SELECT amount,payment_method,kind FROM pos_service_payments WHERE business_id=? AND order_id=? AND request_ref=?').bind(actor.businessId,id,requestRef).first<any>();
@@ -1540,7 +1707,7 @@ export async function POST(request: Request) {
       const total = Number(order.final_total || order.estimated_total || 0);
       const paid = await db.prepare('SELECT COALESCE(SUM(amount),0) AS total FROM pos_service_payments WHERE business_id=? AND order_id=?').bind(actor.businessId,id).first<any>();
       if (total && amount > Math.max(0,total - Number(paid?.total || 0))) return {error:'El pago supera el saldo pendiente.',status:409};
-      const shift = await db.prepare("SELECT id FROM pos_cash_shifts WHERE business_id=? AND status='open' ORDER BY id DESC LIMIT 1 FOR UPDATE").bind(actor.businessId).first<any>(); if (!shift) return { error: 'Abre la caja antes de registrar un pago.', status: 409 };
+      const shift = await db.prepare("SELECT id FROM pos_cash_shifts WHERE business_id=? AND status='open' AND parked_at IS NULL AND reconciliation_started_at IS NULL ORDER BY id DESC LIMIT 1 FOR UPDATE").bind(actor.businessId).first<any>(); if (!shift) return { error: 'Abre la caja antes de registrar un pago.', status: 409 };
       const column = method === 'Efectivo' ? 'repair_cash_income' : method === 'Tarjeta' ? 'repair_card_income' : 'repair_transfer_income'; const createdAt = now();
       await db.batch([db.prepare('INSERT INTO pos_service_payments (business_id,order_id,shift_id,kind,payment_method,amount,actor_name,created_at,request_ref) VALUES (?,?,?,?,?,?,?,?,?)').bind(actor.businessId,id,shift.id,kind,method,amount,actor.name,createdAt,requestRef || null),db.prepare(`UPDATE pos_cash_shifts SET ${column}=${column}+? WHERE id=? AND business_id=? AND status='open'`).bind(amount,shift.id,actor.businessId),db.prepare("INSERT INTO pos_service_order_events (business_id,order_id,event_type,note,actor_name,created_at) VALUES (?,?,'Pago',?,?,?)").bind(actor.businessId,id,`${kind} por ${cop(amount)} mediante ${method}.`,actor.name,createdAt)]);
       return null;
@@ -1557,6 +1724,7 @@ export async function POST(request: Request) {
     if (!/^[a-zA-Z0-9-]{16,80}$/.test(requestRef) || reason.length > 500) return json({error:'Referencia o motivo de devolución inválido.'},400);
     if (!Number.isSafeInteger(orderId) || orderId < 1 || !Number.isSafeInteger(amount) || amount <= 0 || !breakdown || !reason) return json({ error: 'Completa orden, valor, medio de devolución y motivo.' }, 400);
     const result = await env.DB.transaction(async db => {
+      await keepAuthorized(request,db,actor);
       const order = await db.prepare(`SELECT o.id,o.order_number,o.status,o.commission_status,o.commission_base,o.commission_mode,o.commission_percent,o.commission_amount,o.final_total,o.parts_cost,COALESCE((SELECT SUM(amount) FROM pos_service_payments p WHERE p.business_id=o.business_id AND p.order_id=o.id),0) AS paid_total,
         COALESCE((SELECT SUM(CASE WHEN r.compensates_id IS NULL THEN r.amount ELSE -r.amount END) FROM pos_returns r WHERE r.business_id=o.business_id AND r.source_type='service_order' AND r.source_id=o.id::text),0) AS returned_total FROM pos_service_orders o WHERE o.business_id=? AND o.id=? FOR UPDATE`).bind(actor.businessId,orderId).first<any>();
       if (!order) return { error: 'No encontramos esa orden.', status: 404 };
@@ -1570,7 +1738,7 @@ export async function POST(request: Request) {
       const limits = remainingRefundMethods(original,past.results);
       const authorization = String(data.methodReason || '').trim();
       if (refundMethods.some(key=>breakdown[key]>limits[key]) && (actor.role !== 'owner' || !authorization || authorization.length > 500)) return {error:'El cambio de medio requiere autorización del propietario y justificación.',status:403};
-      const shift = cash > 0 ? await db.prepare("SELECT * FROM pos_cash_shifts WHERE business_id=? AND status='open' ORDER BY id DESC LIMIT 1 FOR UPDATE").bind(actor.businessId).first<any>() : null;
+      const shift = cash > 0 ? await db.prepare("SELECT * FROM pos_cash_shifts WHERE business_id=? AND status='open' AND parked_at IS NULL AND reconciliation_started_at IS NULL ORDER BY id DESC LIMIT 1 FOR UPDATE").bind(actor.businessId).first<any>() : null;
       if (cash > 0 && !shift) return { error: 'Abre caja antes de devolver efectivo.', status: 409 };
       if (shift && cash > expectedCash(shift)) return {error:'No hay suficiente efectivo en caja.',status:409};
       if (order.commission_status === 'pending' && await db.prepare("SELECT id FROM pos_technician_settlement_items WHERE business_id=? AND order_id=?").bind(actor.businessId,orderId).first()) {
@@ -1637,7 +1805,7 @@ export async function POST(request: Request) {
       const limits = remainingRefundMethods(original,old);
       const authorization = String(data.methodReason || '').trim();
       if (refundMethods.some(key=>breakdown[key]>limits[key]) && (actor.role !== 'owner' || !authorization || authorization.length > 500)) return {error:'El cambio de medio requiere autorización del propietario y justificación.',status:403};
-      const shift = cash > 0 ? await db.prepare("SELECT * FROM pos_cash_shifts WHERE business_id=? AND status='open' ORDER BY id DESC LIMIT 1 FOR UPDATE").bind(actor.businessId).first<any>() : null;
+      const shift = cash > 0 ? await db.prepare("SELECT * FROM pos_cash_shifts WHERE business_id=? AND status='open' AND parked_at IS NULL AND reconciliation_started_at IS NULL ORDER BY id DESC LIMIT 1 FOR UPDATE").bind(actor.businessId).first<any>() : null;
       if (cash > 0 && !shift) return { error: 'Abre caja antes de devolver efectivo.', status: 409 };
       if (shift && cash > expectedCash(shift)) return {error:'No hay suficiente efectivo en caja.',status:409};
       const createdAt = now(), restock = items.some((item:any) => item.destination === "available");
@@ -1701,7 +1869,7 @@ export async function POST(request: Request) {
           return {error:'La orden tiene una liquidación pendiente de conciliar.',status:409};
         }
       } else return {error:'Tipo de devolución no reconocido.',status:409};
-      const shift = breakdown.Efectivo ? await db.prepare("SELECT id FROM pos_cash_shifts WHERE business_id=? AND status='open' ORDER BY id DESC LIMIT 1 FOR UPDATE").bind(actor.businessId).first<any>() : null;
+      const shift = breakdown.Efectivo ? await db.prepare("SELECT id FROM pos_cash_shifts WHERE business_id=? AND status='open' AND parked_at IS NULL AND reconciliation_started_at IS NULL ORDER BY id DESC LIMIT 1 FOR UPDATE").bind(actor.businessId).first<any>() : null;
       if (breakdown.Efectivo && !shift) return {error:'Abre caja antes de registrar el efectivo recuperado.',status:409};
       const at = now();
       const inserted = await db.prepare("INSERT INTO pos_returns (business_id,return_type,source_type,source_id,source_number,amount,payment_method,reason,items,actor_name,shift_id,created_at,request_ref,payment_breakdown,compensates_id,actor_user_id) VALUES (?,'compensation',?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id").bind(actor.businessId,original.source_type,original.source_id,original.source_number,original.amount,original.payment_method,reason,original.items,actor.name,shift?.id || null,at,requestRef,JSON.stringify(breakdown),id,actor.id).first<any>();
@@ -2042,7 +2210,7 @@ export async function POST(request: Request) {
     if (!requestId || requestId.length > 120 || reason.length > 240 || (reversal && !reason)) return json({ error: 'Verifica la identificación y el motivo del movimiento.' }, 400);
     if (!reversal && (!requestedType || !Number.isSafeInteger(requestedAmount) || requestedAmount <= 0 || requestedAmount > 2147483647 || !cashCategories[requestedType].some(item => item === category) || (category === 'Otro' && !reason))) return json({ error: 'Selecciona una categoría e ingresa un importe válido. Describe el motivo si eliges Otro.' }, 400);
     const result = await env.DB.transaction(async db => {
-      const shift = await db.prepare("SELECT * FROM pos_cash_shifts WHERE business_id=? AND status='open' ORDER BY id DESC LIMIT 1 FOR UPDATE").bind(actor.businessId).first<any>();
+      const shift = await db.prepare("SELECT * FROM pos_cash_shifts WHERE business_id=? AND status='open' AND parked_at IS NULL AND reconciliation_started_at IS NULL ORDER BY id DESC LIMIT 1 FOR UPDATE").bind(actor.businessId).first<any>();
       const previous = await db.prepare('SELECT id FROM pos_cash_movements WHERE business_id=? AND request_id=?').bind(actor.businessId,requestId).first();
       if (previous) return null;
       if (!shift || Number(data.shiftId) !== Number(shift.id)) return { status: 409, error: 'Este turno ya no está abierto.' };
@@ -2068,13 +2236,22 @@ export async function POST(request: Request) {
     if (!allowsOperation(actor,'Cerrar caja')) return json({error:'No tienes permiso para realizar esta operación.'},403);
     if (!actor || !canUseCash(actor)) return json({ error: 'No tienes permiso para cerrar la caja.' }, 403);
     const countedAmount = Number(data.countedAmount);
+    const shiftId = Number(data.shiftId);
     const observation = String(data.observation || '').trim();
+    if (!Number.isSafeInteger(shiftId) || shiftId < 1) return json({ error: 'Selecciona un turno válido.' }, 400);
     if (data.countedAmount == null || data.countedAmount === '' || !Number.isSafeInteger(countedAmount) || countedAmount < 0 || countedAmount > 2147483647 || observation.length > 500) return json({ error: 'Ingresa un conteo válido y una observación de hasta 500 caracteres.' }, 400);
     const visible = await canViewShift(actor);
     const result = await env.DB.transaction(async db => {
-      const shift = await db.prepare("SELECT * FROM pos_cash_shifts WHERE business_id=? AND status='open' ORDER BY id DESC LIMIT 1 FOR UPDATE").bind(actor.businessId).first<any>();
-      if (!shift || Number(data.shiftId) !== Number(shift.id)) return { status: 409, error: 'Este turno ya no está abierto.' } as const;
-      if (actor.role !== 'owner' && Number(shift.opened_by_user_id) !== Number(actor.id)) return { status: 403, error: 'Solo quien abrió este turno o el propietario puede cerrarlo.' } as const;
+      const authorized = await current(request, db, true);
+      if (!authorized || !canUseCash(authorized) || !allowsOperation(authorized,'Cerrar caja')) {
+        return { status: 403, error: 'No tienes permiso para cerrar la caja.' } as const;
+      }
+      const shift = await db.prepare("SELECT * FROM pos_cash_shifts WHERE business_id=? AND id=? AND status IN ('open','parked') FOR UPDATE").bind(authorized.businessId,shiftId).first<any>();
+      if (!shift) return { status: 409, error: 'Este turno ya no está abierto.' } as const;
+      if (authorized.role !== 'owner' && (shift.parked_at || Number(shift.opened_by_user_id) !== Number(authorized.id))) return { status: 403, error: 'Solo quien abrió este turno o el propietario puede cerrarlo.' } as const;
+      const reconciliation = await startCashReconciliation(db, authorized, shift);
+      if (reconciliation.pendingReview) return { status: 409, code: 'OFFLINE_REVIEW_PENDING', error: 'Todavía hay operaciones pendientes de revisión.', reconciliation } as const;
+      if (reconciliation.terminals.some(terminal => !terminal.reconciled)) return { status: 409, code: 'TERMINALS_PENDING', error: 'Todavía hay terminales sin conciliar.', reconciliation } as const;
       const expected = expectedCash(shift), difference = countedAmount - expected, closedAt = now();
       if ((!visible || difference !== 0) && !observation) return { status: 400, error: 'Ingresa una observación para cerrar el turno.' } as const;
       const movements = visible ? await db.prepare('SELECT id,type,amount,reason,actor_name,created_at,category,reversal_of FROM pos_cash_movements WHERE shift_id=? ORDER BY created_at,id').bind(shift.id).all<any>() : null;
@@ -2086,30 +2263,60 @@ export async function POST(request: Request) {
         cashShift: null,
       };
     });
-    if ('error' in result) return json({ error: result.error }, result.status);
-    return json(result);
+    if ('error' in result) return json({ error: result.error, ...('code' in result ? { code: result.code, reconciliation: result.reconciliation } : {}) }, result.status);
+    return json({ ...result, cashShift: await activeCashShift(actor) });
   }
   if (data.action === 'create-worker') {
     const owner = await current(request); if (!owner || owner.role !== 'owner') return json({ error: 'Solo el propietario puede crear usuarios.' }, 403);
-    const permissions:string[] = Array.isArray(data.permissions) ? [...new Set<string>(data.permissions.filter((item:unknown)=>typeof item==='string'))] : defaultPermissions;
-    if (permissions.includes(accessVersion) && permissions.some(right=>missingPermissionParent(right,permissions))) return json({error:'Activa el permiso del módulo antes de conceder una operación.'},400);
-
-    if (!data.name?.trim() || !data.username?.trim() || typeof data.password !== 'string' || data.password.length < 12 || data.password.length > 128) return json({ error: 'Completa los datos y usa una contraseña de 12 a 128 caracteres.' }, 400);
-    try { const result = await env.DB.transaction(async db=>{ const inserted = await db.prepare('INSERT INTO pos_users (business_id,name, username, password_hash, role, permissions, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(owner.businessId,data.name.trim(), data.username.trim().toLowerCase(), await hashPassword(data.password), 'worker', JSON.stringify(permissions), now()).run(); await notificationEvent(db,owner,'info','Trabajador creado','Se creó una cuenta de acceso.','trabajador',String(inserted.meta.last_row_id),'worker:'+inserted.meta.last_row_id).run(); return inserted; }); return json({ worker: { id: result.meta.last_row_id, name: data.name.trim(), username: data.username.trim(), role: 'worker', permissions: permissions } }, 201); } catch { return json({ error: 'Ese nombre de usuario ya existe.' }, 409); }
+    const submitted = data.permissions === undefined ? [] : data.permissions;
+    if (!Array.isArray(submitted) || submitted.length>64 || submitted.some(right=>typeof right!=='string' || right.length>100) || submitted.some(right=>missingPermissionParent(right,submitted))) return json({error:'Revisa los permisos y sus módulos requeridos.'},400);
+    const permissions=editablePermissions([...submitted,accessVersion]);
+    const name=String(data.name || '').trim(), username=String(data.username || '').trim().toLowerCase();
+    if (!name || name.length>160 || !username || username.length>80 || typeof data.password !== 'string' || data.password.length < 12 || data.password.length > 128) return json({error:'Completa los datos y usa una contraseña de 12 a 128 caracteres.'},400);
+    const passwordHash=await hashPassword(data.password);
+    try {
+      const worker=await env.DB.transaction(async db=>{
+        await keepAuthorized(request,db,owner);
+        const stamp=now();
+        const inserted=await db.prepare("INSERT INTO pos_users (business_id,name,username,password_hash,role,permissions,created_at) VALUES (?,?,?,?,'worker',?,?) RETURNING id").bind(owner.businessId,name,username,passwordHash,JSON.stringify(permissions),stamp).first<{id:number}>();
+        if (!inserted) throw new Error('Cuenta no creada.');
+        await db.prepare('INSERT INTO pos_admin_activity (business_id,actor_id,target_id,action,created_at) VALUES (?,?,?,?,?)').bind(owner.businessId,owner.id,inserted.id,'create-worker',stamp).run();
+        await notificationEvent(db,owner,'info','Trabajador creado','Se creó una cuenta de acceso.','trabajador',String(inserted.id),'worker:'+inserted.id).run();
+        return {id:inserted.id,name,username,role:'worker',permissions};
+      });
+      return json({worker},201);
+    } catch (error) {
+      if ((error as {code?:string}).code==='23505') return json({error:'Ese nombre de usuario ya existe en tu negocio.'},409);
+      throw error;
+    }
   }
   if (data.action === 'update-worker') {
     const owner = await current(request); if (!owner || owner.role !== 'owner') return json({ error: 'Solo el propietario puede cambiar permisos.' }, 403);
-    const permissions:string[] = Array.isArray(data.permissions) ? [...new Set<string>(data.permissions.filter((item:unknown)=>typeof item==='string'))] : defaultPermissions;
-    if (permissions.includes(accessVersion) && permissions.some(right=>missingPermissionParent(right,permissions))) return json({error:'Activa el permiso del módulo antes de conceder una operación.'},400);
-
-    const existing = await env.DB.prepare("SELECT id,permissions FROM pos_users WHERE business_id=? AND id=? AND role='worker'").bind(owner.businessId,Number(data.workerId)).first<{id:number;permissions:string}>(); if (!existing) return json({ error: 'No encontramos ese trabajador.' }, 404);
-    if (!data.name?.trim() || !data.username?.trim()) return json({ error: 'Nombre y usuario son obligatorios.' }, 400);
-    const passwordPart = data.password ? ', password_hash=?' : ''; const bindings: any[] = [data.name.trim(), data.username.trim().toLowerCase(), JSON.stringify(permissions)]; if (data.password) { if (typeof data.password!=='string' || data.password.length<12 || data.password.length>128) return json({ error: 'La contraseña debe tener entre 12 y 128 caracteres.' }, 400); bindings.push(await hashPassword(data.password)); } bindings.push(Number(data.workerId));
-    bindings.push(owner.businessId); try { await env.DB.transaction(async db=>{
-      const previous = await db.prepare("SELECT permissions FROM pos_users WHERE business_id=? AND id=? AND role='worker' FOR UPDATE").bind(owner.businessId,Number(data.workerId)).first<{permissions:string}>();
-      if(!previous)throw Error('Cuenta no disponible.');
-      await db.batch([db.prepare(`UPDATE pos_users SET name=?, username=?, permissions=?${passwordPart} WHERE id=? AND business_id=? AND role='worker'`).bind(...bindings),db.prepare('DELETE FROM pos_sessions WHERE business_id=? AND user_id=?').bind(owner.businessId,Number(data.workerId)),db.prepare('INSERT INTO pos_admin_activity (business_id,actor_id,target_id,action,created_at) VALUES (?,?,?,?,?)').bind(owner.businessId,owner.id,Number(data.workerId),'update-worker-access',now()), ...(JSON.stringify([...JSON.parse(previous.permissions || '[]')].sort())===JSON.stringify([...permissions].sort())?[]:[notificationEvent(db,owner,'critical','Permisos de trabajador modificados','Se actualizaron los permisos de una cuenta de acceso.','trabajador',String(data.workerId))])]); }); } catch { return json({ error: 'Ese usuario ya existe.' }, 409); }
-    return json({ ok: true });
+    const submitted=data.permissions;
+    if (submitted!==undefined && (!Array.isArray(submitted) || submitted.length>64 || submitted.some(right=>typeof right!=='string' || right.length>100) || submitted.some(right=>missingPermissionParent(right,submitted)))) return json({error:'Revisa los permisos y sus módulos requeridos.'},400);
+    const target=Number(data.workerId), name=String(data.name || '').trim(), username=String(data.username || '').trim().toLowerCase();
+    if (!Number.isSafeInteger(target) || target<1 || !name || name.length>160 || !username || username.length>80) return json({error:'Nombre, usuario y cuenta válidos son obligatorios.'},400);
+    if (data.password && (typeof data.password!=='string' || data.password.length<12 || data.password.length>128)) return json({error:'La contraseña debe tener entre 12 y 128 caracteres.'},400);
+    const passwordHash=data.password?await hashPassword(data.password):null;
+    try {
+      const updated=await env.DB.transaction(async db=>{
+        await keepAuthorized(request,db,owner);
+        const previous=await db.prepare("SELECT name,username,permissions FROM pos_users WHERE business_id=? AND id=? AND role='worker' FOR UPDATE").bind(owner.businessId,target).first<{name:string;username:string;permissions:string}>();
+        if (!previous) return null;
+        const original=JSON.parse(previous.permissions || '[]');
+        const permissions=submitted===undefined?original:editablePermissions(submitted);
+        const changed=JSON.stringify([...editablePermissions(original)].sort())!==JSON.stringify([...editablePermissions(permissions)].sort());
+        await db.prepare("UPDATE pos_users SET name=?,username=?,permissions=?,password_hash=COALESCE(?,password_hash) WHERE business_id=? AND id=? AND role='worker'").bind(name,username,JSON.stringify(permissions),passwordHash,owner.businessId,target).run();
+        if (changed || passwordHash || username!==previous.username) await db.prepare('DELETE FROM pos_sessions WHERE business_id=? AND user_id=?').bind(owner.businessId,target).run();
+        if (changed || passwordHash || username!==previous.username || name!==previous.name) await db.prepare('INSERT INTO pos_admin_activity (business_id,actor_id,target_id,action,created_at) VALUES (?,?,?,?,?)').bind(owner.businessId,owner.id,target,'update-worker-access',now()).run();
+        if (changed) await notificationEvent(db,owner,'critical','Permisos de trabajador modificados','Se actualizaron los permisos de una cuenta de acceso.','trabajador',String(target)).run();
+        return {id:target,name,username,permissions};
+      });
+      return updated?json({ok:true,worker:updated}):json({error:'No encontramos ese trabajador.'},404);
+    } catch (error) {
+      if ((error as {code?:string}).code==='23505') return json({error:'Ese nombre de usuario ya existe en tu negocio.'},409);
+      throw error;
+    }
   }
   if (data.action === 'protect-legacy-device-keys') {
     const actor=await current(request);
@@ -2129,10 +2336,11 @@ export async function POST(request: Request) {
     const sessions=await env.DB.prepare('SELECT id,user_id FROM pos_sessions WHERE business_id=? AND expires_at>?').bind(actor.businessId,now()).all<{id:string;user_id:number}>();
     const target=sessions.results.find(row=>sessionReference(row.id)===data.reference);
     if (!target || target.id===cookie(request)) return json({error:'Selecciona otra sesión activa.'},404);
-    await env.DB.batch([
-      env.DB.prepare('DELETE FROM pos_sessions WHERE id=? AND business_id=?').bind(target.id,actor.businessId),
-      env.DB.prepare('INSERT INTO pos_admin_activity (business_id,actor_id,target_id,action,created_at) VALUES (?,?,?,?,?)').bind(actor.businessId,actor.id,target.user_id,'revoke-session',now()),
-    ]);
+    await env.DB.transaction(async db=>{
+      await keepAuthorized(request,db,actor);
+      const removed=await db.prepare('DELETE FROM pos_sessions WHERE id=? AND business_id=? RETURNING user_id').bind(target.id,actor.businessId).first<{user_id:number}>();
+      if (removed) await db.prepare('INSERT INTO pos_admin_activity (business_id,actor_id,target_id,action,created_at) VALUES (?,?,?,?,?)').bind(actor.businessId,actor.id,removed.user_id,'revoke-session',now()).run();
+    });
     return json({ok:true});
   }
   if (data.action === 'update-owner' || data.action === 'change-owner-password') {
@@ -2140,23 +2348,34 @@ export async function POST(request: Request) {
     if (owner.demo) return json({error:'La cuenta de demostración utiliza datos de acceso ficticios.'},403);
     const passwordChange=data.action==='change-owner-password';
     if ((!passwordChange && (!data.name?.trim() || !data.username?.trim())) || !data.currentPassword) return json({ error: 'Nombre, usuario y contraseña actual son obligatorios.' }, 400);
-    const saved = await env.DB.prepare("SELECT password_hash FROM pos_users WHERE id=? AND role='owner'").bind(owner.id).first<{ password_hash: string }>();
+    const saved = await env.DB.prepare("SELECT password_hash FROM pos_users WHERE id=? AND business_id=? AND role='owner'").bind(owner.id,owner.businessId).first<{ password_hash: string }>();
     if (!saved || !(await validPassword(String(data.currentPassword), saved.password_hash))) return json({ error: 'La contraseña actual no es correcta.' }, 401);
     if (data.newPassword && (typeof data.newPassword !== 'string' || data.newPassword.length < 12 || data.newPassword.length > 128 || data.newPassword !== data.confirmPassword)) return json({ error: 'Usa entre 12 y 128 caracteres y confirma la nueva contraseña.' }, 400);
     if (passwordChange && !data.newPassword) return json({error:'Ingresa la nueva contraseña.'},400);
     try {
-      if (passwordChange) {
-        await env.DB.batch([
-          env.DB.prepare("UPDATE pos_users SET password_hash=? WHERE id=? AND business_id=? AND role='owner'").bind(await hashPassword(data.newPassword),owner.id,owner.businessId),
-          env.DB.prepare('DELETE FROM pos_sessions WHERE business_id=? AND user_id=? AND id<>?').bind(owner.businessId,owner.id,cookie(request)),
-          env.DB.prepare('INSERT INTO pos_admin_activity (business_id,actor_id,target_id,action,created_at) VALUES (?,?,?,?,?)').bind(owner.businessId,owner.id,owner.id,'change-owner-password',now()),
-          notificationEvent(env.DB,owner,'critical','Contraseña del propietario actualizada','Se cambió la contraseña de la cuenta propietaria.','cuenta',String(owner.id)),
+      const passwordHash=passwordChange?await hashPassword(data.newPassword):null;
+      const updated=await env.DB.transaction(async db=>{
+        const locked=await db.prepare("SELECT id FROM pos_users WHERE id=? AND business_id=? AND role='owner' AND password_hash=? FOR UPDATE").bind(owner.id,owner.businessId,saved.password_hash).first();
+        if (!locked) return false;
+        await keepAuthorized(request,db,owner);
+        const stamp=now();
+        if (passwordChange) await db.batch([
+          db.prepare("UPDATE pos_users SET password_hash=? WHERE id=? AND business_id=? AND role='owner'").bind(passwordHash,owner.id,owner.businessId),
+          db.prepare('DELETE FROM pos_sessions WHERE business_id=? AND user_id=? AND id<>?').bind(owner.businessId,owner.id,cookie(request)),
+          db.prepare('UPDATE pos_password_reset_tokens SET used_at=? WHERE business_id=? AND user_id=? AND used_at IS NULL').bind(stamp,owner.businessId,owner.id),
+          notificationEvent(db,owner,'critical','Contraseña del propietario actualizada','Se cambió la contraseña de la cuenta propietaria.','cuenta',String(owner.id)),
         ]);
-        return json({ok:true});
-      }
-      await env.DB.prepare("UPDATE pos_users SET name=?, username=? WHERE id=? AND business_id=? AND role='owner'").bind(data.name.trim(),data.username.trim().toLowerCase(),owner.id,owner.businessId).run();
+        else await db.prepare("UPDATE pos_users SET name=?,username=? WHERE id=? AND business_id=? AND role='owner'").bind(data.name.trim(),data.username.trim().toLowerCase(),owner.id,owner.businessId).run();
+        await db.prepare('INSERT INTO pos_admin_activity (business_id,actor_id,target_id,action,created_at) VALUES (?,?,?,?,?)').bind(owner.businessId,owner.id,owner.id,data.action,stamp).run();
+        return true;
+      });
+      if (!updated) return json({error:'La contraseña actual ya cambió. Vuelve a iniciar sesión.'},409);
+      if (passwordChange) return json({ok:true});
       return json({user:{name:data.name.trim(),username:data.username.trim().toLowerCase()}});
-    } catch { return json({error:'No se pudo actualizar la cuenta.'},409); }
+    } catch (error) {
+      if ((error as {code?:string}).code==='23505') return json({error:'El nombre de usuario ya existe en tu negocio.'},409);
+      throw error;
+    }
   }
   if (['delete-worker','reactivate-worker','link-worker','revoke-worker-sessions'].includes(data.action)) {
     const actor = await current(request);
@@ -2166,23 +2385,30 @@ export async function POST(request: Request) {
     const stamp=now();
     try {
       const applied=await env.DB.transaction(async db=>{
-        const worker=await db.prepare("SELECT id,disabled_at FROM pos_users WHERE business_id=? AND id=? AND role='worker' FOR UPDATE").bind(actor.businessId,target).first<{id:number;disabled_at:string|null}>();
-        if (!worker) return false;
+        await keepAuthorized(request,db,actor);
+        const employeeId=data.action==='link-worker' && data.employeeId != null ? Number(data.employeeId) : null;
+        if (employeeId!==null && (!Number.isSafeInteger(employeeId) || employeeId<1 || !await db.prepare('SELECT id FROM pos_employees WHERE business_id=? AND id=? AND active=1 FOR SHARE').bind(actor.businessId,employeeId).first())) return null;
+        const worker=await db.prepare("SELECT id,disabled_at,employee_id FROM pos_users WHERE business_id=? AND id=? AND role='worker' FOR UPDATE").bind(actor.businessId,target).first<{id:number;disabled_at:string|null;employee_id:number|null}>();
+        if (!worker) return null;
         if (data.action==='link-worker') {
-          const employeeId=data.employeeId == null ? null : Number(data.employeeId);
-          if (employeeId!==null && (!Number.isSafeInteger(employeeId) || employeeId<1 || !await db.prepare('SELECT id FROM pos_employees WHERE business_id=? AND id=? FOR UPDATE').bind(actor.businessId,employeeId).first())) return false;
-          await db.prepare('UPDATE pos_users SET employee_id=? WHERE business_id=? AND id=?').bind(employeeId,actor.businessId,target).run();
+          if (Number(worker.employee_id)===Number(employeeId)) return {disabledAt:worker.disabled_at};
+          await db.prepare("UPDATE pos_users SET employee_id=? WHERE business_id=? AND id=? AND role='worker'").bind(employeeId,actor.businessId,target).run();
         } else {
-          if (data.action!=='revoke-worker-sessions') await db.prepare('UPDATE pos_users SET disabled_at=? WHERE business_id=? AND id=?').bind(data.action==='delete-worker'?stamp:null,actor.businessId,target).run();
-          await db.prepare('DELETE FROM pos_sessions WHERE business_id=? AND user_id=?').bind(actor.businessId,target).run();
+          if (data.action==='reactivate-worker' && worker.employee_id && !await db.prepare('SELECT id FROM pos_employees WHERE business_id=? AND id=? AND active=1').bind(actor.businessId,worker.employee_id).first()) return null;
+          if (data.action==='delete-worker' && worker.disabled_at) return {disabledAt:worker.disabled_at};
+          if (data.action==='reactivate-worker' && !worker.disabled_at) return {disabledAt:null};
+          if (data.action!=='revoke-worker-sessions') await db.prepare("UPDATE pos_users SET disabled_at=? WHERE business_id=? AND id=? AND role='worker'").bind(data.action==='delete-worker'?stamp:null,actor.businessId,target).run();
+          const sessions=await db.prepare('DELETE FROM pos_sessions WHERE business_id=? AND user_id=? RETURNING user_id').bind(actor.businessId,target).all();
+          if (data.action==='revoke-worker-sessions' && sessions.results.length===0) return {disabledAt:worker.disabled_at};
         }
         await db.prepare('INSERT INTO pos_admin_activity (business_id,actor_id,target_id,action,created_at) VALUES (?,?,?,?,?)').bind(actor.businessId,actor.id,target,data.action==='delete-worker'?'disable-worker':data.action,stamp).run();
         if (data.action==='delete-worker' && !worker.disabled_at) await notificationEvent(db,actor,'info','Trabajador desactivado','Se desactivó una cuenta de acceso.','trabajador',String(target)).run();
-        return true;
+        return {disabledAt:data.action==='delete-worker'?stamp:data.action==='reactivate-worker'?null:worker.disabled_at};
       });
-      return applied ? json({ok:true,disabledAt:data.action==='delete-worker'?stamp:null}) : json({error:'Cuenta o trabajador no disponible en este negocio.'},404);
-    } catch {
-      return json({error:'No se pudo completar la operación. Verifica que el trabajador no esté vinculado a otra cuenta.'},409);
+      return applied ? json({ok:true,...applied}) : json({error:'Cuenta o trabajador activo no disponible en este negocio.'},404);
+    } catch (error) {
+      if ((error as {code?:string}).code==='23505') return json({error:'El trabajador ya está vinculado a otra cuenta.'},409);
+      throw error;
     }
   }
   if (['save-notification-preferences','mark-notifications-read','archive-notification','delete-notification'].includes(data.action)) {
@@ -2210,5 +2436,8 @@ export async function POST(request: Request) {
   }
   if (data.action === 'logout') { const id = cookie(request); if (id) await env.DB.prepare('DELETE FROM pos_sessions WHERE id=?').bind(id).run(); return json({ ok: true }, 200, { 'Set-Cookie': `${SESSION}=; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age=0` }); }
   return json({ error: 'Acción no válida.' }, 400);
-  } catch { return json({ error: "No fue posible completar la operación." }, 500); }
+  } catch (error) {
+    if (error instanceof SessionAccessChanged) return json({error:'Tu sesión o tus permisos cambiaron. Vuelve a iniciar sesión.'},403);
+    return json({ error: "No fue posible completar la operación." }, 500);
+  }
 }

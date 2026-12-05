@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowDownCircle, ArrowUpCircle, Banknote, ClipboardCheck, History, LockKeyhole, PlusCircle, Printer, RefreshCw, UserRound, X } from 'lucide-react';
+import { ArrowDownCircle, ArrowUpCircle, Banknote, ClipboardCheck, History, Laptop, LockKeyhole, PlusCircle, Printer, RefreshCw, UserRound, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
 import { cashCategories, cashDenominations } from './cash-settings';
@@ -12,6 +12,26 @@ const money = new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP
 type CashMovement = { id: number; type: 'in' | 'out'; amount: number; reason: string; actor_name: string; created_at: string; category?: string; reversal_of?: number; reversible?: boolean };
 type Closure = { id: number; opening_amount: number; cash_sales: number; card_sales?: number; transfer_sales?: number; other_sales?: number; repair_cash_income?: number; repair_card_income?: number; repair_transfer_income?: number; sales_count?: number; units_sold?: number; cash_entries: number; cash_outs: number; expected_amount: number; counted_amount: number; difference: number; opened_by_name: string; opened_at: string; closed_by_name: string; closed_at: string; close_observation?: string; movements?: CashMovement[] | string };
 type Props = { notificationReference?:string; notificationEntity?:string; canOpen?:boolean; canClose?:boolean; shift: any; paper?: '58mm' | '80mm' | 'A4'; canSeeFinancials?: boolean; canManageCash?: boolean; canRecordMovements?: boolean; onShiftChange: (shift: any) => void; onNotice?: (message: string) => void };
+type ParkedShift = { id: number; opened_by_name: string; parked_at: string; park_reason: string };
+type OfflineConflict = {
+  clientId: string; reason: string; submittedAt: string; terminal: string; worker: string | null;
+  sale: { occurredAt: string; total: number | null; items: { id: string; name: string; quantity: number | null; price: number | null }[] };
+};
+type Reconciliation = {
+  shiftId: number; startedAt: string | null; parkedAt: string | null; pendingReview: boolean;
+  terminals: { id: string; label: string; lastSeen: string; reconciled: boolean }[];
+  conflicts?: OfflineConflict[];
+};
+type CloseResult = { receipt?: Closure | null; cashShift?: unknown };
+type CashActionData = CloseResult & { error?: string; shift?: unknown; shifts?: ParkedShift[]; reconciliation?: Reconciliation };
+
+async function cashAction(action: string, payload: Record<string, unknown> = {}) {
+  const response = await fetch('/api/auth', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action, ...payload }),
+  });
+  return { ok: response.ok, data: await response.json() as CashActionData };
+}
 
 function closingResult(value: number) {
   if (value < 0) return { label: 'Faltante', style: 'shortage' };
@@ -51,6 +71,9 @@ function CashOperations({ shift, paper, canOpen, canClose, canSeeFinancials, can
 
   const [finished, setFinished] = useState(false);
   const [showReceipt, setShowReceipt] = useState(false);
+  const [parkedShifts, setParkedShifts] = useState<ParkedShift[]>([]);
+  const [parkedError, setParkedError] = useState('');
+  const [reconciliation, setReconciliation] = useState<Reconciliation | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
@@ -71,15 +94,34 @@ function CashOperations({ shift, paper, canOpen, canClose, canSeeFinancials, can
   const difference = counted - expected;
   const needsObservation = !canSeeFinancials || difference !== 0;
 
+  const loadParked = useCallback(async () => {
+    if (!canManageCash) return;
+    try {
+      const { ok, data } = await cashAction('cash-parked-shifts');
+      if (!ok) throw new Error(data.error);
+      setParkedShifts(data.shifts || []);
+      setParkedError('');
+    } catch (error) {
+      setParkedError(error instanceof Error ? error.message : 'No fue posible cargar los turnos resguardados.');
+    }
+  }, [canManageCash]);
+  useEffect(() => { void loadParked(); }, [loadParked]);
+
   async function send(action: string, payload: Record<string, unknown> = {}) {
     if (inFlight.current) return null;
     inFlight.current = true;
     setBusy(true);
     setError('');
     try {
-      const response = await fetch('/api/auth', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, ...payload }) });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error);
+      const { ok, data } = await cashAction(action, payload);
+      if (!ok && data.reconciliation) {
+        setReconciliation(data.reconciliation);
+        if (shift && Number(shift.id) === data.reconciliation.shiftId) {
+          onShiftChange({ ...shift, reconciliationStartedAt: data.reconciliation.startedAt });
+        }
+        return null;
+      }
+      if (!ok) throw new Error(data.error);
       return data;
     } catch (error) {
       setError(error instanceof Error ? error.message : 'No fue posible actualizar la caja.');
@@ -114,24 +156,62 @@ function CashOperations({ shift, paper, canOpen, canClose, canSeeFinancials, can
     if (!window.confirm('¿Confirmas el cierre con ' + money.format(counted) + ' de efectivo contado?')) return;
     const result = await send('close-cash', { shiftId: shift.id, countedAmount: counted, observation });
     if (!result) return;
-    setReceipt(result.receipt);
+    finishClosing(result);
+  }
+
+  function finishClosing(result: CloseResult, parked = false) {
+    setReceipt(result.receipt || null);
     setShowReceipt(Boolean(result.receipt));
     setFinished(true);
-    onShiftChange(null);
-    setActual('');
-    setObservation('');
-    setCount({});
-    setUseCounter(false);
-    await onClosed();
+    setReconciliation(null);
+    onShiftChange(result.cashShift);
+    if (!parked) {
+      setActual('');
+      setObservation('');
+      setCount({});
+      setUseCounter(false);
+    }
+    void onClosed();
+    void loadParked();
     onNotice?.('Caja cerrada. El conteo quedó registrado.');
   }
 
+  async function showReconciliation(shiftId: number) {
+    const result = await send('cash-reconciliation-status', { shiftId });
+    if (result?.reconciliation) setReconciliation(result.reconciliation);
+  }
+
+  const parkedPanel = canManageCash && (parkedShifts.length > 0 || parkedError) && <section className="cash-panel cash-offline-parked">
+    <h3>Turnos resguardados</h3>
+    {parkedError && <p role="alert" className="cash-error">{parkedError} <Button type="button" variant="outline" onClick={() => void loadParked()}>Reintentar</Button></p>}
+    {parkedShifts.map(item => <article key={item.id} className="cash-offline-row">
+      <div><b>Turno #{item.id} · {item.opened_by_name}</b><p>{item.park_reason}</p><small>Resguardado el {cashTime(item.parked_at)}</small></div>
+      <Button type="button" variant="outline" disabled={busy} onClick={() => void showReconciliation(Number(item.id))}>Consultar conciliación</Button>
+    </article>)}
+  </section>;
+
+  const reconciliationDialog = reconciliation && <CashOfflineReconciliation
+    key={reconciliation.shiftId} value={reconciliation} owner={Boolean(canManageCash)}
+    onUpdate={setReconciliation} onClose={() => setReconciliation(null)}
+    onParked={() => {
+      setReconciliation(null);
+      onShiftChange(null);
+      setActual('');
+      setObservation('');
+      setCount({});
+      onNotice?.('Turno resguardado. Su historial y las operaciones pendientes se conservan.');
+      void loadParked();
+    }}
+    onClosed={result => finishClosing(result, true)}
+  />;
+
   const alert = error && <p className="cash-error" role="alert">{error}</p>;
-  if (!shift) return <section className="cash-center cash-center-compact">
+  const closedReceipt = receipt && showReceipt && <CashCloseReceipt receipt={receipt} paper={paper} onClose={() => setShowReceipt(false)} />;
+  if (!shift) return <><section className="cash-center cash-center-compact">
     {finished ? <section className="cash-closed"><LockKeyhole /><h2>Caja cerrada</h2><p>El conteo quedó registrado.</p>
       {receipt && <Button variant="outline" onClick={() => setShowReceipt(true)}><Printer />Ver comprobante</Button>}
       <Button onClick={() => { setFinished(false); setOpening(''); }}>Abrir nuevo turno</Button>
-      {receipt && showReceipt && <CashCloseReceipt receipt={receipt} paper={paper} onClose={() => setShowReceipt(false)} />}
+      {closedReceipt}
     </section> : <form className="cash-open" onSubmit={async event => {
       event.preventDefault();
       if (opening === '' || canOpen===false) return;
@@ -142,10 +222,12 @@ function CashOperations({ shift, paper, canOpen, canClose, canSeeFinancials, can
       <label>Fondo inicial<input inputMode="numeric" value={moneyInput(opening)} onChange={event => setOpening(digits(event.target.value))} placeholder="$ 0" required /></label>
       {alert}<Button type="submit" disabled={busy || opening === '' || canOpen===false}><PlusCircle />Abrir caja</Button>
     </form>}
-  </section>;
+  </section>{parkedPanel}{reconciliationDialog}</>;
 
   return <section className="cash-view">
-    <div className="cash-heading"><div><h2>Caja principal · Turno abierto</h2><p>{shift.opened_by_name} · {new Date(shift.opened_at).toLocaleString('es-CO')}</p></div><Button variant="outline" onClick={() => document.getElementById('cash-close')?.scrollIntoView({ block: 'start' })}><LockKeyhole />Ir al cierre</Button></div>
+    <div className="cash-heading"><div><h2>Caja principal · {shift.reconciliationStartedAt ? 'En conciliación' : 'Turno abierto'}</h2><p>{shift.opened_by_name} · {cashTime(shift.opened_at)}</p></div>
+      {canClose && <Button variant="outline" onClick={() => shift.reconciliationStartedAt ? void showReconciliation(Number(shift.id)) : document.getElementById('cash-close')?.scrollIntoView({ block: 'start' })}><LockKeyhole />{shift.reconciliationStartedAt ? 'Consultar conciliación' : 'Ir al cierre'}</Button>}
+    </div>
     {canSeeFinancials ? <>
       <section className="cash-overview"><h3>Control de efectivo</h3><div className="cash-expected"><Banknote /><div><span>Efectivo esperado</span><strong>{money.format(expected)}</strong></div></div><dl>
         <dt>Fondo inicial</dt><dd>{money.format(initial)}</dd><dt>Ventas en efectivo</dt><dd>{money.format(cash)}</dd><dt>Reparaciones en efectivo</dt><dd>{money.format(repairs)}</dd>
@@ -157,7 +239,7 @@ function CashOperations({ shift, paper, canOpen, canClose, canSeeFinancials, can
     </> : <section className="cash-worker-card"><LockKeyhole /><div><h3>Conteo ciego</h3><p>Registra el efectivo contado. El propietario podrá consultar el cuadre.</p></div></section>}
     {alert}
     <div className="cash-grid">
-      {canRecordMovements && <form className="cash-panel" onSubmit={saveMovement}>
+      {canRecordMovements && !shift.reconciliationStartedAt && <form className="cash-panel" onSubmit={saveMovement}>
         <h3>{reversal === null ? 'Registrar movimiento' : 'Revertir movimiento #' + reversal}</h3>
         {reversal === null ? <>
           <div className="cash-types"><button type="button" className={type === 'in' ? 'active' : ''} onClick={() => { setType('in'); setCategory(''); }}><ArrowUpCircle />Entrada</button><button type="button" className={type === 'out' ? 'active' : ''} onClick={() => { setType('out'); setCategory(''); }}><ArrowDownCircle />Salida</button></div>
@@ -173,7 +255,7 @@ function CashOperations({ shift, paper, canOpen, canClose, canSeeFinancials, can
           <span className={move.type}>{move.type === 'in' ? 'Entrada' : 'Salida'}</span><div><b>{move.category && move.category !== move.reason ? move.category + ' · ' : ''}{move.reason}</b>
           <small>{move.actor_name} · {new Date(move.created_at).toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit' })}{move.reversal_of ? ' · Revierte #' + move.reversal_of : ''}</small></div>
           <strong>{move.type === 'in' ? '+' : '−'} {money.format(move.amount)}</strong>
-          {canManageCash && move.reversible && !moves.some(other => Number(other.reversal_of) === Number(move.id)) && <Button variant="outline" size="sm" onClick={() => { setReversal(move.id); setReversalReason(''); }}>Revertir</Button>}
+          {canManageCash && !shift.reconciliationStartedAt && move.reversible && !moves.some(other => Number(other.reversal_of) === Number(move.id)) && <Button variant="outline" size="sm" onClick={() => { setReversal(move.id); setReversalReason(''); }}>Revertir</Button>}
         </div>) : <p className="cash-muted">Aún no hay movimientos adicionales.</p>}
       </section>}
     </div>
@@ -186,7 +268,117 @@ function CashOperations({ shift, paper, canOpen, canClose, canSeeFinancials, can
       <label>Observación {needsObservation && '(obligatoria)'}<textarea value={observation} maxLength={500} onChange={event => setObservation(event.target.value)} required={needsObservation} /></label>
       <Button type="submit" disabled={busy || !hasCount || (needsObservation && !observation.trim())}><ClipboardCheck />Confirmar cierre</Button>
     </form>}
+    {parkedPanel}{reconciliationDialog}{closedReceipt}
   </section>;
+}
+
+function cashTime(value: string) {
+  const timestamp = Date.parse(value);
+  return Number.isFinite(timestamp) ? new Date(timestamp).toLocaleString('es-CO', { dateStyle: 'short', timeStyle: 'short', timeZone: 'America/Bogota' }) : 'Fecha sin verificar';
+}
+
+function CashOfflineReconciliation({ value, owner, onUpdate, onClose, onParked, onClosed }: {
+  value: Reconciliation; owner: boolean; onUpdate: (value: Reconciliation) => void; onClose: () => void; onParked: () => void;
+  onClosed: (result: CloseResult) => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const busyGuard = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [action, setAction] = useState<'park' | OfflineConflict | null>(null);
+  const [reason, setReason] = useState('');
+  const [counted, setCounted] = useState('');
+  const [observation, setObservation] = useState('');
+  const pending = value.terminals.filter(terminal => !terminal.reconciled).length;
+  useEffect(() => {
+    const element = dialog.current;
+    const previous = document.activeElement;
+    element?.showModal();
+    return () => {
+      element?.close();
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true });
+    };
+  }, []);
+
+  async function request(name: string, payload: Record<string, unknown> = {}) {
+    if (busyGuard.current) return;
+    busyGuard.current = true;
+    setBusy(true);
+    setError('');
+    try {
+      const { ok, data } = await cashAction(name, { shiftId: value.shiftId, ...payload });
+      if (data.reconciliation) onUpdate(data.reconciliation);
+      if (!ok) throw new Error(data.error);
+      return data;
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'No fue posible comprobar la conciliación.');
+    } finally {
+      busyGuard.current = false;
+      setBusy(false);
+    }
+  }
+
+  return createPortal(<dialog ref={dialog} className="cash-offline-dialog" aria-labelledby="cash-offline-title"
+    onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}>
+    <section className="cash-panel cash-offline-content">
+      <header><div><p className="cash-offline-reference">Turno #{value.shiftId}</p>
+        <h2 id="cash-offline-title">{value.parkedAt ? 'Turno resguardado' : 'Conciliación de terminales'}</h2>
+        <p>{pending ? 'Abre el punto de venta en cada terminal pendiente, con su usuario original y conexión. Espera que sincronice y confirme la conciliación.' : 'Las terminales registradas ya confirmaron la conciliación.'}</p>
+      </div><Button type="button" variant="outline" data-variant="outline" size="icon" onClick={onClose} disabled={busy} aria-label="Cerrar conciliación"><X /></Button></header>
+      <ul className="cash-offline-list">
+        {value.terminals.map(terminal => <li key={terminal.id} className="cash-offline-row">
+          <div><b><Laptop size={16} aria-hidden="true" /> {terminal.label}</b><small>Última comunicación <time dateTime={terminal.lastSeen}>{cashTime(terminal.lastSeen)}</time></small></div>
+          <span className={terminal.reconciled ? 'cash-positive' : 'cash-offline-pending'}>{terminal.reconciled ? 'Conciliada' : 'Pendiente'}</span>
+        </li>)}
+      </ul>
+      {value.pendingReview && <section className="cash-offline-conflicts" aria-label="Ventas pendientes de revisión">
+        <h3>Ventas pendientes de revisión</h3>
+        {!owner && <p>El propietario puede revisar las operaciones desde esta conciliación.</p>}
+        {value.conflicts?.map(conflict => <details key={conflict.clientId} className="cash-offline-review">
+          <summary>{conflict.sale.total == null ? 'Importe sin verificar' : money.format(conflict.sale.total)} · {conflict.terminal}</summary>
+          <p>{conflict.reason}</p>
+          <small>{conflict.worker || 'Responsable no disponible'} · {cashTime(conflict.sale.occurredAt)}</small>
+          <ul>{conflict.sale.items.map((item, index) => <li key={item.id + ':' + index}>{item.name || 'Producto ' + item.id} · {item.quantity ?? 'Cantidad sin verificar'} × {item.price == null ? 'Precio sin verificar' : money.format(item.price)}</li>)}</ul>
+          <Button type="button" variant="outline" data-variant="outline" disabled={busy} onClick={() => { setAction(conflict); setReason(''); }}>Revisar descarte</Button>
+        </details>)}
+      </section>}
+      {error && <p className="cash-error" role="alert">{error}</p>}
+      {action && <form className="cash-offline-confirm" onSubmit={async event => {
+        event.preventDefault();
+        const updated = await request(action === 'park' ? 'cash-reconciliation-park' : 'cash-offline-conflict-reject', {
+          confirm: true, reason, ...(action === 'park' ? {} : { clientId: action.clientId }),
+        });
+        if (updated) {
+          if (action === 'park') onParked();
+          else setAction(null);
+        }
+      }}>
+        <h3>{action === 'park' ? 'Resguardar el turno' : 'Descartar esta venta de la conciliación'}</h3>
+        <p>{action === 'park' ? 'El turno quedará abierto para conciliar después. Puedes abrir otro turno. Se conservan las ventas y el efectivo registrado en el turno original.' : 'El expediente y el motivo se conservarán. La venta quedará rechazada sin movimientos de caja ni de inventario. Verifica qué ocurrió con la mercancía y el pago antes de confirmar.'}</p>
+        <label>Motivo<textarea value={reason} onChange={event => setReason(event.target.value)} required minLength={10} maxLength={240} /></label>
+        <div className="cash-offline-actions">
+          <Button type="button" variant="outline" data-variant="outline" disabled={busy} onClick={() => setAction(null)}>Cancelar</Button>
+          <Button type="submit" variant={action === 'park' ? 'outline' : 'destructive'} data-variant={action === 'park' ? 'outline' : 'destructive'} disabled={busy || reason.trim().length < 10}>{action === 'park' ? 'Confirmar resguardo' : 'Confirmar descarte'}</Button>
+        </div>
+      </form>}
+      {!action && value.parkedAt && owner && !pending && !value.pendingReview && <form className="cash-offline-confirm" onSubmit={async event => {
+        event.preventDefault();
+        const result = await request('close-cash', { countedAmount: Number(counted), observation });
+        if (result) onClosed(result);
+      }}>
+        <h3>Registrar cierre del turno resguardado</h3>
+        <label>Efectivo contado<input inputMode="numeric" value={counted ? Number(counted).toLocaleString('es-CO') : ''} onChange={event => setCounted(event.target.value.replace(/\D/g, '').slice(0, 10))} required /></label>
+        <label>Observación<textarea value={observation} onChange={event => setObservation(event.target.value)} required maxLength={500} /></label>
+        <Button type="submit" data-variant="default" disabled={busy || !counted || !observation.trim()}>Confirmar cierre</Button>
+      </form>}
+      {!action && !value.parkedAt && !pending && !value.pendingReview && <p>Vuelve al conteo y confirma el cierre para registrar el comprobante.</p>}
+      <footer className="cash-offline-actions">
+        {owner && value.startedAt && !value.parkedAt && (pending > 0 || value.pendingReview) && !action && <Button type="button" variant="outline" data-variant="outline" disabled={busy} onClick={() => { setAction('park'); setReason(''); }}>Resguardar turno</Button>}
+        <Button type="button" variant="outline" data-variant="outline" disabled={busy} onClick={() => void request('cash-reconciliation-status')}><RefreshCw />Actualizar estado</Button>
+        <Button type="button" data-variant="default" disabled={busy} onClick={onClose}>{value.parkedAt ? 'Cerrar' : 'Volver al conteo'}</Button>
+      </footer>
+    </section>
+  </dialog>, document.body);
 }
 
 function CashClosuresHistory({ reference, entity, paper, from, to, onFromChange, onToChange, closures, loading, error, onRefresh }: { reference?:string; entity?:string; paper?: Props['paper']; from: string; to: string; onFromChange: (value: string) => void; onToChange: (value: string) => void; closures: Closure[]; loading: boolean; error: string; onRefresh: () => Promise<void> }) {
