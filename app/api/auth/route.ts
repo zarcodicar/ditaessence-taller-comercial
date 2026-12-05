@@ -948,7 +948,11 @@ export async function POST(request: Request) {
   if (data.action === 'demo-login') {
     if (!DEMO_MODE) return json({ error: 'La demostración no está disponible en esta instalación.' }, 404);
     const business=await env.DB.prepare("SELECT id FROM pos_businesses WHERE code=? AND plan='demo' AND status='active'").bind(TECH_DEMO_CODE).first<{id:number}>();
-    if (!business) return json({ error:'La demostración no está disponible.' },404);
+    if (!business) {
+      const identity = await env.DB.prepare("SELECT id=1 AS reserved_id, code=? AS canonical_code, lower(code)=? AS canonical_ignoring_case, status='active' AS active, plan='demo' AS demo_plan, EXISTS (SELECT 1 FROM pos_users WHERE business_id=b.id AND username='demostracion' AND role='owner') AS demo_owner FROM pos_businesses b WHERE id=1 OR lower(code)=? OR plan='demo'").bind(TECH_DEMO_CODE,TECH_DEMO_CODE,TECH_DEMO_CODE).all();
+      console.warn('Demo Tech: identidad de preparación no coincide', JSON.stringify(identity.results));
+      return json({ error:'La demostración no está disponible.' },404);
+    }
     const businessId=Number(business.id);
     let user = await env.DB.prepare("SELECT id FROM pos_users WHERE business_id=? AND username='demostracion'").bind(businessId).first<{id:number}>();
     if (!user) {
