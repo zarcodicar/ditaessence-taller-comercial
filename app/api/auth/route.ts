@@ -852,7 +852,7 @@ export async function POST(request: Request) {
   try {
   await tables(); const data = await request.json<any>();
   const limited = limitPublicAction(request, String(data?.action || '')); if (limited) return limited;
-  if (recoveryActions.has(data.action) &&
+  if (data.action !== 'login' && recoveryActions.has(data.action) &&
       (String(data.businessCode || '').trim().toLowerCase()===TECH_DEMO_CODE || (await current(request))?.demo)) {
     return json({ ok:true,simulated:true });
   }
