@@ -1,0 +1,53 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+const base=process.env.TECH_CATEGORY_TEST_URL;
+const provisionKey=process.env.TECH_CATEGORY_TEST_PROVISION_KEY;
+if(!/^http:\/\/127\.0\.0\.1:\d+$/.test(base || '')||!provisionKey)throw Error('Usa una base aislada de Tech.');
+const sessions={};
+async function call(body,expected,actor='owner'){
+  const res=await fetch(base+'/api/auth',{method:body?'POST':'GET',headers:{'Content-Type':'application/json',Cookie:sessions[actor]||'',
+    ...(body?.action==='provision-business'?{Authorization:'Bearer '+provisionKey}:{})},...(body?{body:JSON.stringify(body)}:{})});
+  if(res.headers.has('set-cookie'))sessions[actor]=res.headers.get('set-cookie').split(';')[0];
+  const result=await res.json();assert.equal(res.status,expected,JSON.stringify(result));return result;
+}
+const pass='Fixture-Comercial-2026';
+const businessCode='CAT-'+randomUUID().slice(0,8);
+const provision=async code=>{
+  await call({action:'provision-business',businessCode:code,businessName:'Taller aislado',ownerName:'Propietaria',ownerEmail:'taller@example.test',username:'owner',password:pass},201,'none');
+};
+const manage=(operation,fields={},expected=200,actor='owner')=>call({action:'manage-inventory-categories',operation,...fields},expected,actor);
+await provision(businessCode);
+await call({action:'login',businessCode,username:'owner',password:pass},200);
+let state=(await call(null,200)).businessState;
+assert.deepEqual(state.categories,[]);
+await manage('create',{name:'Accesorios',order:2,quick:true,icon:'tag',color:'lime'});
+await manage('create',{name:'Pantallas',order:1,quick:true,icon:'smartphone',color:'blue'});
+await manage('create',{name:' accesorios '},409);
+state=(await call(null,200)).businessState;
+await call({action:'save-business-state',baseUpdatedAt:state.updatedAt,products:[{id:1971,name:'Módulo ficticio',category:'Pantallas',stock:7,price:100,cost:50}],categories:state.categories,receiptSettings:state.receiptSettings},200);
+await manage('edit',{category:'Pantallas',name:'Pantallas reparables',order:1,quick:true,icon:'smartphone',color:'blue'});
+state=(await call(null,200)).businessState;
+assert.equal(state.products[0].category,'Pantallas reparables');
+assert.equal(state.products[0].stock,7);
+assert.equal(state.products[0].price,100);
+await manage('archive',{category:'Pantallas reparables'});
+state=(await call(null,200)).businessState;
+assert.equal(state.products[0].category,'Pantallas reparables');
+assert(!state.categories.includes('Pantallas reparables'));
+await manage('reassign',{category:'Pantallas reparables',target:'Accesorios'});
+state=(await call(null,200)).businessState;
+assert.equal(state.products[0].category,'Accesorios');
+assert.equal(state.products[0].cost,50);
+await manage('activate',{category:'Pantallas reparables'});
+await manage('settings',{showQuick:false});
+assert.equal((await call(null,200)).businessState.categoryPreferences.showQuick,false);
+await call({action:'create-worker',name:'Cajero',username:'cajero',password:pass,permissions:['Punto de venta','Inventario']},201);
+await call({action:'login',businessCode,username:'cajero',password:pass},200,'worker');
+await manage('create',{name:'Sin autorización'},403,'worker');
+assert.equal((await call(null,200,'worker')).businessState.categoryPreferences.showQuick,false);
+const other='CAT-O-'+randomUUID().slice(0,8);
+await provision(other);
+await call({action:'login',businessCode:other,username:'owner',password:pass},200,'other');
+await manage('archive',{category:'Accesorios'},409,'other');
+assert.deepEqual((await call(null,200,'other')).businessState.categories,[]);
+console.log('Tech: alta, duplicados, orden, catálogo vacío, cambio de nombre, archivo, reactivación, reasignación, preferencias y permisos verificados.');

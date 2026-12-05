@@ -1,3 +1,4 @@
+import { categoryDirectory, mutateCategory, key as categoryKey } from '../../category-preferences';
 import { TECH_DEMO_CODE, TECH_DEMO_EMAIL, techDemoProducts, techDemoCategories, demoPhone } from '../../demo-catalog';
 import { allowsOperation, missingPermissionParent, accessVersion } from '../../operation-permissions';
 import { createHash } from 'node:crypto';
@@ -352,6 +353,7 @@ async function initializeTables() {
     await env.DB.prepare("UPDATE pos_business_state SET receipt_settings=jsonb_set(COALESCE(NULLIF(receipt_settings,'')::jsonb,'{}'::jsonb),'{businessName}','\"DitaPOS Tech\"'::jsonb,true) WHERE id=1 AND lower(COALESCE(receipt_settings,'')) ~ '(cellhouse|sellhost|sell host|ditaessence taller)'").run();
   } catch { /* Una configuración antigua no debe impedir iniciar el POS. */ }
   // También actualiza instalaciones locales que se crearon antes del centro de notificaciones.
+  await env.DB.prepare("ALTER TABLE pos_business_state ADD COLUMN IF NOT EXISTS category_preferences TEXT NOT NULL DEFAULT '{}'").run();
   await env.DB.prepare("ALTER TABLE pos_businesses ADD COLUMN IF NOT EXISTS notification_preferences TEXT NOT NULL DEFAULT '{}', ADD COLUMN IF NOT EXISTS notification_scan_at TEXT").run();
   await env.DB.prepare("ALTER TABLE pos_notifications ADD COLUMN IF NOT EXISTS archived_at TEXT, ADD COLUMN IF NOT EXISTS event_key TEXT").run();
   await env.DB.prepare("CREATE UNIQUE INDEX IF NOT EXISTS pos_notification_event_idx ON pos_notifications (business_id,event_key)").run();
@@ -847,8 +849,8 @@ export async function GET(request: Request) {
   const workers = user?.role === 'owner' ? await env.DB.prepare("SELECT id, name, username, role, permissions, employee_id, disabled_at FROM pos_users WHERE business_id=? AND role='worker' ORDER BY name").bind(user.businessId).all<any>() : null;
   if (user?.role === 'owner') await scanNotificationIncidents(user.businessId).catch(()=>{});
   const notifications = user?.role === 'owner' ? await notificationCounts(user.businessId) : null;
-  const state = user ? await env.DB.prepare('SELECT products, sales, categories, receipt_settings, category_catalog_version, updated_at FROM pos_business_state WHERE business_id=?').bind(user.businessId).first<any>() : null;
-  return json(businessPayload({ initialized: Number(count?.count || 0) > 0, setupProtected: Boolean(SETUP_TOKEN), accessStatus, user, workers: workers?.results.map(worker => ({ ...worker, permissions: JSON.parse(worker.permissions || '[]') })) || [], notificationCounts: notifications, cashShift: await activeCashShift(user), businessState: state ? { products: JSON.parse(state.products || '[]'), sales: canReadSales(user) ? JSON.parse(state.sales || '[]') : [], categories: Number(state.category_catalog_version || 0) >= 1 ? JSON.parse(state.categories || '[]') : [], receiptSettings: receiptSettings(JSON.parse(state.receipt_settings || '{}')), updatedAt: state.updated_at } : null }, user), 200, clearMismatchedSession ? { 'Set-Cookie': `${SESSION}=; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age=0` } : {});
+  const state = user ? await env.DB.prepare('SELECT products, sales, categories, category_preferences, receipt_settings, category_catalog_version, updated_at FROM pos_business_state WHERE business_id=?').bind(user.businessId).first<any>() : null;
+  return json(businessPayload({ initialized: Number(count?.count || 0) > 0, setupProtected: Boolean(SETUP_TOKEN), accessStatus, user, workers: workers?.results.map(worker => ({ ...worker, permissions: JSON.parse(worker.permissions || '[]') })) || [], notificationCounts: notifications, cashShift: await activeCashShift(user), businessState: state ? { products: JSON.parse(state.products || '[]'), sales: canReadSales(user) ? JSON.parse(state.sales || '[]') : [], categories: Number(state.category_catalog_version || 0) >= 1 ? JSON.parse(state.categories || '[]') : [], categoryPreferences: JSON.parse(state.category_preferences || '{}'), receiptSettings: receiptSettings(JSON.parse(state.receipt_settings || '{}')), updatedAt: state.updated_at } : null }, user), 200, clearMismatchedSession ? { 'Set-Cookie': `${SESSION}=; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age=0` } : {});
 }
 export async function POST(request: Request) {
   try {
@@ -1786,25 +1788,34 @@ export async function POST(request: Request) {
     });
     return result ? json(businessPayload({ businessState: result },actor)) : json({ error: 'El producto no admite el movimiento o todavía tiene existencias.' }, 409);
   }
-  if (data.action === 'archive-inventory-category') {
+  if (data.action === 'manage-inventory-categories' || data.action === 'archive-inventory-category') {
     const actor = await current(request);
-    if (!actor || actor.role !== 'owner') return json({error:'Solo el propietario puede archivar categorías.'},403);
-    const category = String(data.category || '').trim();
-    if (!category || category.length > 80 || category === 'Sin categoría') return json({error:'Selecciona una categoría válida.'},400);
+    if (!actor || actor.role !== 'owner') return json({error:'Solo el propietario puede administrar categorías.'},403);
+    const operation = data.action === 'archive-inventory-category' ? 'archive' : data.operation;
     const result = await env.DB.transaction(async db => {
-      const state = await db.prepare('SELECT products,sales,categories,receipt_settings FROM pos_business_state WHERE business_id=? FOR UPDATE').bind(actor.businessId).first<any>();
-      if (!state) return null;
-      const list: string[] = JSON.parse(state.categories || '[]');
-      const found = list.find(item=>item.toLocaleLowerCase('es')===category.toLocaleLowerCase('es'));
-      if (!found) return null;
-      const categories = list.filter(item=>item!==found);
-      const products = JSON.parse(state.products || '[]').map((product: any)=>product.category===found?{...product,category:'Sin categoría'}:product);
-      const updatedAt = now();
-      await db.prepare('INSERT INTO pos_inventory_category_archive (business_id,name,actor_name,archived_at) VALUES (?,?,?,?)').bind(actor.businessId,found,actor.name,updatedAt).run();
-      await db.prepare('UPDATE pos_business_state SET products=?,categories=?,updated_at=? WHERE business_id=?').bind(JSON.stringify(products),JSON.stringify(categories),updatedAt,actor.businessId).run();
-      return {products,categories,sales:JSON.parse(state.sales || '[]'),receiptSettings:receiptSettings(JSON.parse(state.receipt_settings || '{}')),updatedAt};
+      const state = await db.prepare('SELECT products,sales,categories,category_preferences,receipt_settings FROM pos_business_state WHERE business_id=? FOR UPDATE').bind(actor.businessId).first<any>();
+      if (!state) return {error:'El inventario aún no está disponible.'};
+      const products = JSON.parse(state.products || '[]');
+      const names: string[] = [...JSON.parse(state.categories || '[]'),...products.map((product:any)=>product.category)];
+      const directory=categoryDirectory(JSON.parse(state.category_preferences || '{}'),names);
+      const archived=await db.prepare('SELECT DISTINCT name FROM pos_inventory_category_archive WHERE business_id=?').bind(actor.businessId).all<{name:string}>();
+      for (const {name} of archived.results) if (!directory.categories.some(entry=>categoryKey(entry.name)===categoryKey(name))) {
+        directory.categories.push({name,archived:true,order:directory.categories.length+1,icon:'',color:'',quick:false});
+      }
+      if (operation==='read') return {categoryPreferences:directory};
+      let change;
+      try { change=mutateCategory(directory,{...data,operation}); } catch(error) { return {error:error instanceof Error?error.message:'No fue posible guardar la categoría.'}; }
+      if (change.rename) {
+        const [before,after]=change.rename;
+        for (const product of products) if(categoryKey(product.category)===categoryKey(before)) product.category=after;
+      }
+      const categories=change.catalog.categories.filter(entry=>!entry.archived).map(entry=>entry.name);
+      const updatedAt=now();
+      await db.prepare('UPDATE pos_business_state SET products=?,categories=?,category_preferences=?,category_catalog_version=1,updated_at=? WHERE business_id=?')
+        .bind(JSON.stringify(products),JSON.stringify(categories),JSON.stringify(change.catalog),updatedAt,actor.businessId).run();
+      return {businessState:{products,categories,categoryPreferences:change.catalog,sales:JSON.parse(state.sales || '[]'),receiptSettings:receiptSettings(JSON.parse(state.receipt_settings || '{}')),updatedAt}};
     });
-    return result ? json(businessPayload({businessState:result},actor)) : json({error:'No encontramos esa categoría activa.'},409);
+    return 'error' in result ? json(result,409) : json(businessPayload(result,actor));
   }
   if (data.action === 'save-inventory-supplier') {
     const actor = await current(request);
@@ -1917,12 +1928,27 @@ export async function POST(request: Request) {
     const products = Array.isArray(data.products) ? data.products.map(({valuationRef,...product}:any)=>product) : [];
     const categories = Array.isArray(data.categories) ? data.categories.map((item: unknown) => String(item).trim()).filter(Boolean) : [];
     const result = await env.DB.transaction(async db => {
-      const savedState = await db.prepare('SELECT products, sales, categories, receipt_settings, updated_at FROM pos_business_state WHERE business_id=? FOR UPDATE').bind(actor.businessId).first<{ products: string; sales: string; categories: string; receipt_settings: string; updated_at: string }>();
+      const savedState = await db.prepare('SELECT products, sales, categories, category_preferences, receipt_settings, updated_at FROM pos_business_state WHERE business_id=? FOR UPDATE').bind(actor.businessId).first<{ products: string; sales: string; categories: string; category_preferences: string; receipt_settings: string; updated_at: string }>();
       const baseUpdatedAt = String(data.baseUpdatedAt || '');
       if (baseUpdatedAt && savedState?.updated_at && savedState.updated_at !== baseUpdatedAt) {
         return { error: 'El negocio fue actualizado desde otra sesión. Recarga antes de continuar para proteger la información.', status: 409 };
       }
       const savedProducts = savedState ? JSON.parse(savedState.products || '[]') : [];
+      const configured=categoryDirectory(JSON.parse(savedState?.category_preferences || '{}'),JSON.parse(savedState?.categories || '[]'));
+      const previousCategory=new Map(savedProducts.map((item:any)=>[String(item.id),categoryKey(item.category)]));
+      const names=new Set<string>();
+      for (const name of categories) {
+        const id=categoryKey(name);
+        if (!id || name.length>80 || names.has(id))return {error:'Las categorías deben tener nombres válidos y únicos.',status:409};
+        names.add(id);
+      }
+      for (const product of products) {
+        const id=categoryKey(product.category);
+        if (!id || id==='sin categoría' || previousCategory.get(String(product.id))===id) continue;
+        const entry=configured.categories.find(category=>categoryKey(category.name)===id);
+        if (entry?.archived || (actor.role!=='owner' && !entry)) return {error:'Selecciona una categoría activa del negocio.',status:409};
+        if (entry) product.category=entry.name;
+      }
       if (!maySeeCost(actor)) {
         const costs = new Map<string,unknown>(savedProducts.map((item:any)=>[String(item.id),item.cost]));
         for (const product of products) product.cost = costs.get(String(product.id));
@@ -1942,7 +1968,7 @@ export async function POST(request: Request) {
         const pricesChanged = products.some((product: any) => { const stored = storedById.get(String(product.id)); return !stored || Number(stored.price) !== Number(product.price) || Number(stored.cost ?? 0) !== Number(product.cost ?? 0); });
         const detailsChanged = products.some((product: any) => { const stored = storedById.get(String(product.id)); return !stored || ['name','sku','barcode','category','min','image','serialized','usage'].some(key => (stored[key] ?? '') !== (product[key] ?? '')); });
         if ((pricesChanged && !actor.permissions?.includes('Editar costos y precios')) || (detailsChanged && !actor.permissions?.includes('Editar productos'))) return {error:'No tienes permiso para editar esos datos de inventario.',status:403};
-        if (JSON.stringify(categories) !== JSON.stringify(JSON.parse(savedState?.categories || '[]'))) return {error:'Solo el propietario puede administrar las categorías.',status:403};
+        if (JSON.stringify(categories.map(categoryKey).sort()) !== JSON.stringify(JSON.parse(savedState?.categories || '[]').map(categoryKey).sort())) return {error:'Solo el propietario puede administrar las categorías.',status:403};
       }
       const duplicateCode = newlyIntroducedDuplicate(savedProducts, products);
       if (duplicateCode) return { error: `El código “${duplicateCode}” ya está asignado a otro producto. Usa un código diferente.`, status: 409 };

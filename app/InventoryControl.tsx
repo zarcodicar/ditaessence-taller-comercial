@@ -1,5 +1,6 @@
 'use client';
 
+import { CategoryManager } from './CategoryManager';
 import { ChangeEvent, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
@@ -53,9 +54,6 @@ export function InventoryControl({
   products,
   openOnEntry = false,
   categories = [],
-  addCategory,
-  renameCategory,
-
   onNotice,
   add,
   update,
@@ -72,7 +70,7 @@ export function InventoryControl({
   onReceived,
   canDelete = true,
   canEditCategories = true,
-  canDeleteCategories = true,
+  manageCategories,
 }: any) {
   const [suppliersOpen, setSuppliersOpen] = useState(false);
   const [unitList, setUnitList] = useState<string | null>(null);
@@ -99,9 +97,7 @@ export function InventoryControl({
     if (editorOpen) productNameRef.current?.focus();
   }, [editorOpen]);
   const [creatingCategory, setCreatingCategory] = useState(false);
-  const [editingCategory, setEditingCategory] = useState<string | null>(null);
-  const [categoryQuery,setCategoryQuery] = useState('');
-  const [newCategory, setNewCategory] = useState('');
+  const [quickCategory,setQuickCategory] = useState(false);
   const [page, setPage] = useState(0);
   const [order, setOrder] = useState('name');
   const list = useMemo(() => products.filter((p: any) => {
@@ -230,54 +226,6 @@ export function InventoryControl({
       close();
     } catch (failure) { setFormError(failure instanceof Error ? failure.message : 'No fue posible guardar el producto.'); }
     finally { savingProduct.current = false; setSaving(false); }
-  };
-  const createCategory = () => {
-    const name = newCategory.trim();
-    if (!canManage || !name) return;
-    const existing = categories.find(
-      (item: string) =>
-        item.toLocaleLowerCase('es') === name.toLocaleLowerCase('es'),
-    );
-    const savedName = existing || name;
-    if (!existing) addCategory?.(savedName);
-    setForm((old) => ({ ...old, category: savedName }));
-    setCategoryFilter(savedName);
-    setNewCategory('');
-    setCreatingCategory(false);
-  };
-  const saveCategoryName = () => {
-    const oldName = editingCategory;
-    const name = newCategory.trim();
-    if (!canEditCategories || !oldName || !name) return;
-    const duplicate = categories.some(
-      (item: string) =>
-        item !== oldName &&
-        item.toLocaleLowerCase('es') === name.toLocaleLowerCase('es'),
-    );
-    if (duplicate) return;
-    renameCategory?.(oldName, name);
-    onNotice?.(`Categoría “${oldName}” actualizada a “${name}”.`);
-    setCategoryFilter(name);
-    setForm((old) => ({
-      ...old,
-      category: old.category === oldName ? name : old.category,
-    }));
-    setEditingCategory(null);
-    setNewCategory('');
-  };
-  const archiveCategory = async (category = categoryFilter) => {
-    if (
-      !canDeleteCategories ||
-      category === 'Todas' ||
-      !window.confirm(
-        `¿Archivar la categoría “${category}”? Los productos que la usan quedarán como “Sin categoría”, pero no serán eliminados.`,
-      )
-    )
-      return;
-    try {
-      await onInventoryChange({action:"archive-inventory-category",category});
-      setCategoryFilter("Todas");
-    } catch (failure) { onNotice?.(failure instanceof Error ? failure.message : "No se pudo archivar la categoría."); }
   };
   const upload = (event: ChangeEvent<HTMLInputElement>) => {
     if (!canManage) return;
@@ -438,32 +386,7 @@ export function InventoryControl({
             ))}
           </select>
         </label>
-        {canManage && (
-          <div className="inventory-category-actions">
-            <Button variant="outline" onClick={() => setCreatingCategory(true)}>
-              <PlusCircle />
-              Gestionar categorías
-            </Button>
-            {canEditCategories && categoryFilter !== 'Todas' && (
-              <Button
-                variant="outline"
-                onClick={() => {
-                  setEditingCategory(categoryFilter);
-                  setNewCategory(categoryFilter);
-                }}
-              >
-                <Pencil />
-                Editar categoría
-              </Button>
-            )}
-            {canDeleteCategories && categoryFilter !== 'Todas' && (
-              <Button variant="destructive" onClick={() => void archiveCategory()}>
-                <Archive />
-                Archivar categoría
-              </Button>
-            )}
-          </div>
-        )}
+        {canEditCategories && <Button variant="outline" onClick={()=>{setQuickCategory(false);setCreatingCategory(true);}}><PlusCircle/>Gestionar categorías</Button>}
       </div>
       <div className="inventory-toolbar">
         <div className="inventory-tabs">
@@ -562,9 +485,7 @@ export function InventoryControl({
                     </div>
                   </td>
                   <td data-label="Categoría">
-                    {categories.includes(p.category)
-                      ? p.category
-                      : 'Sin categoría'}
+                    {p.category || 'Sin categoría'}{p.category && p.category !== 'Sin categoría' && !categories.includes(p.category) && <small> · Archivada</small>}
                   </td>
                   <td data-label="Código">
                     {p.barcode || p.sku || 'Sin código'}
@@ -693,12 +614,14 @@ export function InventoryControl({
                     }
                   >
                     <option value={UNCATEGORIZED}>Sin categoría</option>
+                    {form.category !== UNCATEGORIZED && !categories.includes(form.category) && <option value={form.category}>{form.category} · Archivada</option>}
                     {categories.map((category: string) => (
                       <option key={category} value={category}>
                         {category}
                       </option>
                     ))}
                   </select>
+                  {canEditCategories && <Button variant="outline" type="button" onClick={()=>{setQuickCategory(true);setCreatingCategory(true);}}>Crear categoría</Button>}
                 </label>
                 <label>Uso del producto<select value={form.usage} onChange={event => setForm({ ...form, usage: event.target.value })}><option value="both">Venta y reparaciones</option><option value="sale">Solo venta</option><option value="repair">Solo reparaciones</option></select><small>{form.usage === "sale" ? "Disponible en Punto de venta." : form.usage === "repair" ? "Disponible como repuesto en órdenes de servicio." : "Disponible en Punto de venta y en órdenes de servicio."}</small></label>
                 <label>Tipo de control de inventario<select disabled={editing !== "new" && Number(form.stock) !== 0} value={form.serialized} onChange={event => setForm({ ...form, serialized: event.target.value })}>
@@ -783,147 +706,8 @@ export function InventoryControl({
           </div>
         </div>
       )}
-      {canManage && creatingCategory && (
-        <div className="inventory-modal-backdrop">
-          <form
-            className="category-modal"
-            onSubmit={(event) => {
-              event.preventDefault();
-              createCategory();
-            }}
-          >
-            <div className="inventory-modal-heading">
-              <div>
-                <h3>Gestionar categorías</h3>
-                <p>
-                  Crea categorías como Audífonos, Cargadores, Fundas o las que
-                  necesite el negocio.
-                </p>
-              </div>
-              <button
-                type="button"
-                aria-label="Cerrar"
-                onClick={() => {
-                  setCreatingCategory(false);
-                  setNewCategory('');
-                }}
-              >
-                <X />
-              </button>
-            </div>
-            <label>Buscar categoría<input value={categoryQuery} onChange={event=>setCategoryQuery(event.target.value)} placeholder="Escribe un nombre" /></label>
-            <div className="inventory-category-directory">
-              {categories.filter((item: string)=>item.toLocaleLowerCase("es").includes(categoryQuery.trim().toLocaleLowerCase("es"))).map((item: string)=><div key={item}>
-                <span>{item}</span>
-                <Button type="button" variant="outline" size="sm" onClick={()=>{setCreatingCategory(false);setEditingCategory(item);setNewCategory(item);}}>Editar</Button>
-                <Button type="button" variant="destructive" size="sm" onClick={()=>void archiveCategory(item)}>Archivar</Button>
-              </div>)}
-            </div>
-            <label>
-              Nombre de la nueva categoría
-              <input
-                value={newCategory}
-                onChange={(event) => setNewCategory(event.target.value)}
-                placeholder="Ej. Audífonos"
-              />
-            </label>
-            <div className="inventory-modal-actions">
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => {
-                  setCreatingCategory(false);
-                  setNewCategory('');
-                }}
-              >
-                Cancelar
-              </Button>
-              <Button
-                type="submit"
-                disabled={!newCategory.trim()}
-                className="inventory-primary"
-              >
-                Guardar categoría
-              </Button>
-            </div>
-          </form>
-        </div>
-      )}
-      {canManage && canEditCategories && editingCategory && (
-        <div className="inventory-modal-backdrop">
-          <form
-            className="category-modal"
-            onSubmit={(event) => {
-              event.preventDefault();
-              saveCategoryName();
-            }}
-          >
-            <div className="inventory-modal-heading">
-              <div>
-                <h3>Editar categoría</h3>
-                <p>
-                  El nuevo nombre se actualizará también en todos los productos
-                  de esta categoría.
-                </p>
-              </div>
-              <button
-                type="button"
-                aria-label="Cerrar"
-                onClick={() => {
-                  setEditingCategory(null);
-                  setNewCategory('');
-                }}
-              >
-                <X />
-              </button>
-            </div>
-            <label>
-              Nombre de la categoría
-              <input
-                autoFocus
-                value={newCategory}
-                onChange={(event) => setNewCategory(event.target.value)}
-                placeholder="Nombre de la categoría"
-              />
-            </label>
-            {categories.some(
-              (category: string) =>
-                category !== editingCategory &&
-                category.toLocaleLowerCase('es') ===
-                  newCategory.trim().toLocaleLowerCase('es'),
-            ) && (
-              <p role="alert">Ya existe una categoría con ese nombre.</p>
-            )}
-            <div className="inventory-modal-actions">
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => {
-                  setEditingCategory(null);
-                  setNewCategory('');
-                }}
-              >
-                Cancelar
-              </Button>
-              <Button
-                type="submit"
-                disabled={
-                  !newCategory.trim() ||
-                  categories.some(
-                    (category: string) =>
-                      category !== editingCategory &&
-                      category.toLocaleLowerCase('es') ===
-                        newCategory.trim().toLocaleLowerCase('es'),
-                  )
-                }
-                className="inventory-primary"
-              >
-                Guardar cambios
-              </Button>
-            </div>
-          </form>
-        </div>
-      )}
+      {canEditCategories && creatingCategory && <CategoryManager products={products} close={()=>setCreatingCategory(false)} submit={manageCategories}
+        onCreated={quickCategory ? name=>{setForm(old=>({...old,category:name}));setCreatingCategory(false);} : undefined}/>}
     </section>
   );
 }

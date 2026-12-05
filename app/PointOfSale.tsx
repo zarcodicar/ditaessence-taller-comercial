@@ -1,11 +1,13 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Barcode, CreditCard, FileText, Gift, Minus, Pencil, Plus, ReceiptText, Search, ShoppingCart, Tag, Trash2, WalletCards, X } from "lucide-react";
+import { Barcode, ChevronDown, CreditCard, FileText, Gift, Minus, Pencil, Plus, ReceiptText, Search, ShoppingCart, Tag, Trash2, WalletCards, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { DEFAULT_RECEIPT_SETTINGS, receiptSettings as normalizeReceiptSettings } from "./receipt-settings";
 import { ServiceOrderExit } from "./ServiceOrders";
+import { categoryIcon } from "./CategoryManager";
+import { type CategoryDirectory } from "./category-preferences";
 import { demoDocumentEmail, demoDocumentPhone } from "./demo-privacy";
 
 const money = new Intl.NumberFormat("es-CO", {
@@ -17,7 +19,7 @@ const CATALOG_PAGE_SIZE = 18;
 const EMPTY_SPLIT = { Efectivo: '', Tarjeta: '', Transferencia: '' };
 const moneyInput = (value: string | number) => { const digits = String(value ?? '').replace(/\D/g, ''); return digits ? `$ ${Number(digits).toLocaleString('es-CO')}` : ''; };
 
-export function PointOfSale({ cashOpen, canSeeCosts, canAdjustPrice = true, products, cart, cartPrices = {}, setCartPrice, total, search, setSearch, add, setQty, checkout, receiptSettings = DEFAULT_RECEIPT_SETTINGS, onNotice, onCashShift, onFirstProduct, onOpenCash }: any) {
+export function PointOfSale({ categoryPrefs, cashOpen, canSeeCosts, canAdjustPrice = true, products, cart, cartPrices = {}, setCartPrice, total, search, setSearch, add, setQty, checkout, receiptSettings = DEFAULT_RECEIPT_SETTINGS, onNotice, onCashShift, onFirstProduct, onOpenCash }: any) {
   const receipt = normalizeReceiptSettings(receiptSettings);
   const scanRef = useRef<HTMLInputElement>(null);
   const cartRef = useRef<HTMLElement>(null);
@@ -34,9 +36,12 @@ export function PointOfSale({ cashOpen, canSeeCosts, canAdjustPrice = true, prod
   const receiptOpenedAt = useRef(0);
   const [filter, setFilter] = useState("Todos");
   const [category, setCategory] = useState("");
+  const categoryMenu = useRef<HTMLDetailsElement>(null);
   const [catalogLimit, setCatalogLimit] = useState(CATALOG_PAGE_SIZE);
-  const categories = [...new Set<string>(products.map((product: any) => product.category).filter(Boolean))].sort((a,b) => a.localeCompare(b,"es"));
-  const selectedCategory = categories.includes(category) ? category : "";
+  const directory=categoryPrefs as CategoryDirectory;
+  const categories=directory.categories.filter(entry=>!entry.archived);
+  const selectedCategory=categories.some(entry=>entry.name===category)?category:"";
+  const selectCategory=(name:string)=>{setCategory(name);setCatalogLimit(CATALOG_PAGE_SIZE);};
   const [payment, setPayment] = useState("Efectivo");
   const [paymentMode, setPaymentMode] = useState<'single' | 'split'>('single');
   const [splitPayments, setSplitPayments] = useState<Record<string, string>>(EMPTY_SPLIT);
@@ -209,12 +214,26 @@ export function PointOfSale({ cashOpen, canSeeCosts, canAdjustPrice = true, prod
           </div>
         </div>
         <div className="pos-category-bar">
-          {categories.length > 0 && <label>Categoría<select value={selectedCategory} onChange={event => {setCategory(event.target.value);setCatalogLimit(CATALOG_PAGE_SIZE);}}><option value="">Todas</option>{categories.map(name => <option key={name}>{name}</option>)}</select></label>}
+          {categories.length > 0 && <details className="pos-category-menu" ref={categoryMenu} onKeyDown={event => {
+            if (event.key !== "Escape") return;
+            event.currentTarget.open = false;
+            event.currentTarget.querySelector("summary")?.focus();
+          }}>
+            <summary>Categorías <span>{selectedCategory || "Todas"}</span><ChevronDown aria-hidden="true" /></summary>
+            <div className="pos-category-options" role="group" aria-label="Categorías del catálogo">
+              {[{name:"",icon:"",color:""}, ...categories].map(({name,icon,color}) => <button key={name} data-color={color} type="button" aria-pressed={selectedCategory === name} onClick={() => {
+                selectCategory(name);
+                if (categoryMenu.current) categoryMenu.current.open = false;
+                categoryMenu.current?.querySelector("summary")?.focus({preventScroll:true});
+              }}>{icon && <span aria-hidden="true">{categoryIcon(icon)} </span>}{name || "Todas las categorías"}</button>)}
+            </div>
+          </details>}
           <div className="pos-availability">
           <b>{available} {available === 1 ? 'disponible' : 'disponibles'}</b>
           <span>Escanea + Enter para agregar. Con el campo vacío, Enter cobra la venta.</span>
           </div>
         </div>
+        {directory.showQuick && categories.some(entry=>entry.quick) && <div className="pos-category-shortcuts" aria-label="Accesos rápidos de categorías">{categories.filter(entry=>entry.quick).slice(0,6).map(entry=><button key={entry.name} type="button" data-color={entry.color} aria-pressed={selectedCategory===entry.name} onClick={()=>selectCategory(selectedCategory===entry.name?"":entry.name)}>{entry.icon&&<span aria-hidden="true">{categoryIcon(entry.icon)} </span>}{entry.name}</button>)}</div>}
         <div className="pos-grid">
           {list.slice(0,catalogLimit).map((p: any) => (
             <article key={p.id} className="pos-card pos-card-clickable" onClick={() => p.stock && addFromCard(p.id)}>
