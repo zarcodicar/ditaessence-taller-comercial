@@ -24,6 +24,8 @@ const PLATFORM_URL = (process.env.PLATFORM_URL?.trim() || 'https://ditapos.com')
 // Las instalaciones de clientes no definen esta variable y conservan su acceso
 // normal con usuario y contraseña.
 const DEMO_MODE = process.env.DEMO_MODE === 'true';
+// La demo publicada conserva un código anterior. Solo se admite ese registro reservado si su plan y propietario siguen siendo de demostración.
+const demoBusinessIdentity = "b.status='active' AND b.plan='demo' AND (b.code=? OR (b.id=1 AND EXISTS (SELECT 1 FROM pos_users u WHERE u.business_id=b.id AND u.username='demostracion' AND u.role='owner')))";
 const RESEND_API_KEY = process.env.RESEND_API_KEY?.trim() || '';
 const EMAIL_FROM = process.env.EMAIL_FROM?.trim() || '';
 const EMAIL_REPLY_TO = process.env.EMAIL_REPLY_TO?.trim() || '';
@@ -126,7 +128,7 @@ async function seedDemoData(businessId: number, ownerId: number) {
   });
   await env.DB.transaction(async db => {
     await db.prepare('SELECT pg_advisory_xact_lock(781236)').first();
-    if (!await db.prepare("SELECT id FROM pos_businesses WHERE id=? AND code=? AND plan='demo' FOR UPDATE").bind(businessId,TECH_DEMO_CODE).first()) throw new Error('Negocio de demostración no disponible.');
+    if (!await db.prepare(`SELECT b.id FROM pos_businesses b WHERE b.id=? AND ${demoBusinessIdentity} FOR UPDATE`).bind(businessId,TECH_DEMO_CODE).first()) throw new Error('Negocio de demostración no disponible.');
     // Cada apertura arranca desde la misma demostración. Durante la visita se
     // puede operar normalmente; el siguiente ingreso recupera este estado.
     for (const table of ['pos_inventory_category_archive','pos_inventory_suppliers','pos_inventory_imports','pos_inventory_units','pos_inventory_adjustments','pos_service_stock_movements','pos_inventory_receipts','pos_technician_settlement_compensations','pos_commission_config_events','pos_returns','pos_service_photos','pos_technician_settlement_items','pos_technician_settlements','pos_service_parts','pos_service_payments','pos_service_order_events','pos_service_orders','pos_service_technician_commissions','pos_service_settings','pos_employees','pos_employee_payroll','pos_cash_movements','pos_cash_shifts','pos_notifications','pos_synced_sales','pos_business_state','pos_sessions']) {
@@ -399,10 +401,10 @@ async function initializeTables() {
 function cookie(request: Request) { return request.headers.get('cookie')?.split(';').map(item => item.trim()).find(item => item.startsWith(`${SESSION}=`))?.slice(SESSION.length + 1); }
 async function current(request: Request) {
   const id = cookie(request); if (!id) return null;
-  const row = await env.DB.prepare("SELECT u.id,u.name,u.username,u.role,u.permissions,s.business_id,b.code AS business_code FROM pos_sessions s JOIN pos_users u ON u.id=s.user_id AND u.business_id=s.business_id JOIN pos_businesses b ON b.id=s.business_id AND b.status='active' WHERE s.id=? AND s.expires_at>? AND u.disabled_at IS NULL").bind(id,now()).first<any>();
+  const row = await env.DB.prepare("SELECT u.id,u.name,u.username,u.role,u.permissions,s.business_id,b.plan AS business_plan FROM pos_sessions s JOIN pos_users u ON u.id=s.user_id AND u.business_id=s.business_id JOIN pos_businesses b ON b.id=s.business_id AND b.status='active' WHERE s.id=? AND s.expires_at>? AND u.disabled_at IS NULL").bind(id,now()).first<any>();
   if (!row) return null;
-  const {business_code, ...user}=row;
-  return { ...user, businessId:Number(row.business_id || 1), demo:business_code===TECH_DEMO_CODE, permissions:JSON.parse(row.permissions || '[]') };
+  const {business_plan, ...user}=row;
+  return { ...user, businessId:Number(row.business_id || 1), demo:business_plan==='demo', permissions:JSON.parse(row.permissions || '[]') };
 }
 const sessionReference = (id:string) => createHash('sha256').update(id).digest('hex');
 function sessionDevice(request:Request) {
@@ -895,14 +897,14 @@ export async function POST(request: Request) {
   if (data.action === 'account-recovery-request') {
     const email = String(data.email || '').trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json({ error: 'Escribe el correo registrado.' }, 400);
-    const rows = await env.DB.prepare("SELECT u.id,u.business_id,u.username,b.code AS business_code FROM pos_users u JOIN pos_businesses b ON b.id=u.business_id WHERE lower(u.email)=? AND u.role='owner' AND b.status='active' AND b.code<>?").bind(email,TECH_DEMO_CODE).all<any>();
+    const rows = await env.DB.prepare("SELECT u.id,u.business_id,u.username,b.code AS business_code FROM pos_users u JOIN pos_businesses b ON b.id=u.business_id WHERE lower(u.email)=? AND u.role='owner' AND b.status='active' AND b.plan<>'demo'").bind(email).all<any>();
     for (const user of rows.results || []) { const code = String(Math.floor(100000 + Math.random()*900000)); await env.DB.prepare('DELETE FROM pos_password_reset_tokens WHERE user_id=?').bind(user.id).run(); await env.DB.prepare('INSERT INTO pos_password_reset_tokens (business_id,user_id,code_hash,expires_at,created_at) VALUES (?,?,?,?,?)').bind(user.business_id,user.id,await hashPassword(code),new Date(Date.now()+15*60*1000).toISOString(),now()).run(); await sendRecoveryEmail(email,user.username,user.business_code,code); }
     return json({ ok:true, message:'Si el correo coincide, recibirás tu usuario y un código de recuperación.' });
   }
   if (data.action === 'account-recovery-confirm') {
     const email = String(data.email || '').trim().toLowerCase(); const code = String(data.code || '').trim(); const password = String(data.password || '');
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !/^\d{6}$/.test(code) || password.length < 8) return json({ error:'Completa el correo, código de 6 dígitos y una contraseña de mínimo 8 caracteres.' },400);
-    const tokens = await env.DB.prepare("SELECT t.*,u.username,b.code AS business_code FROM pos_password_reset_tokens t JOIN pos_users u ON u.id=t.user_id JOIN pos_businesses b ON b.id=t.business_id WHERE lower(u.email)=? AND t.used_at IS NULL AND t.expires_at>? AND b.status='active' AND b.code<>? ORDER BY t.id DESC").bind(email,now(),TECH_DEMO_CODE).all<any>();
+    const tokens = await env.DB.prepare("SELECT t.*,u.username,b.code AS business_code FROM pos_password_reset_tokens t JOIN pos_users u ON u.id=t.user_id JOIN pos_businesses b ON b.id=t.business_id WHERE lower(u.email)=? AND t.used_at IS NULL AND t.expires_at>? AND b.status='active' AND b.plan<>'demo' ORDER BY t.id DESC").bind(email,now()).all<any>();
     let valid:any = null; for (const row of tokens.results || []) if (await validPassword(code,row.code_hash)) { valid=row; break; }
     if (!valid) return json({ error:'El código es inválido o venció. Solicita uno nuevo.' },400);
     await env.DB.transaction(async db => { await db.prepare('UPDATE pos_users SET password_hash=? WHERE id=? AND business_id=?').bind(await hashPassword(password),valid.user_id,valid.business_id).run(); await db.prepare('UPDATE pos_password_reset_tokens SET used_at=? WHERE id=?').bind(now(),valid.id).run(); });
@@ -913,7 +915,7 @@ export async function POST(request: Request) {
     const businessCode = String(data.businessCode || '').trim().toUpperCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json({ error: 'Escribe el correo registrado.' }, 400);
     if (!/^[A-Z0-9-]{6,40}$/.test(businessCode)) return json({ error: 'No encontramos el código de negocio de esta cuenta.' }, 400);
-    const account = await env.DB.prepare("SELECT u.id,u.business_id,u.username,b.code AS business_code FROM pos_users u JOIN pos_businesses b ON b.id=u.business_id WHERE b.code=? AND b.status='active' AND u.role='owner'").bind(businessCode).first<any>();
+    const account = await env.DB.prepare("SELECT u.id,u.business_id,u.username,b.code AS business_code FROM pos_users u JOIN pos_businesses b ON b.id=u.business_id WHERE b.code=? AND b.status='active' AND b.plan<>'demo' AND u.role='owner'").bind(businessCode).first<any>();
     if (account) {
       const code = String(Math.floor(100000 + Math.random()*900000));
       const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
@@ -933,7 +935,7 @@ export async function POST(request: Request) {
     const code = String(data.code || '').trim();
     const password = String(data.password || '');
     if ((!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && !/^[A-Z0-9-]{6,40}$/.test(businessCode)) || !/^\d{6}$/.test(code) || password.length < 8) return json({ error: 'Completa el correo, código y una contraseña de mínimo 8 caracteres.' }, 400);
-    const account = await env.DB.prepare("SELECT u.id,u.business_id,u.username FROM pos_users u JOIN pos_businesses b ON b.id=u.business_id WHERE b.code=? AND b.status='active' AND u.role='owner' ORDER BY u.id LIMIT 1").bind(businessCode).first<any>();
+    const account = await env.DB.prepare("SELECT u.id,u.business_id,u.username FROM pos_users u JOIN pos_businesses b ON b.id=u.business_id WHERE b.code=? AND b.status='active' AND b.plan<>'demo' AND u.role='owner' ORDER BY u.id LIMIT 1").bind(businessCode).first<any>();
     if (!account) return json({ error: 'No pudimos validar la solicitud.' }, 400);
     const resets = await env.DB.prepare("SELECT * FROM pos_password_reset_tokens WHERE business_id=? AND user_id=? AND used_at IS NULL AND expires_at>? ORDER BY id DESC").bind(account.business_id, account.id, now()).all<any>();
     let reset:any = null;
@@ -947,18 +949,14 @@ export async function POST(request: Request) {
   }
   if (data.action === 'demo-login') {
     if (!DEMO_MODE) return json({ error: 'La demostración no está disponible en esta instalación.' }, 404);
-    const business=await env.DB.prepare("SELECT id FROM pos_businesses WHERE code=? AND plan='demo' AND status='active'").bind(TECH_DEMO_CODE).first<{id:number}>();
-    if (!business) {
-      const identity = await env.DB.prepare("SELECT id=1 AS reserved_id, code=? AS canonical_code, lower(code)=? AS canonical_ignoring_case, status='active' AS active, plan='demo' AS demo_plan, EXISTS (SELECT 1 FROM pos_users WHERE business_id=b.id AND username='demostracion' AND role='owner') AS demo_owner FROM pos_businesses b WHERE id=1 OR lower(code)=? OR plan='demo'").bind(TECH_DEMO_CODE,TECH_DEMO_CODE,TECH_DEMO_CODE).all();
-      console.warn('Demo Tech: identidad de preparación no coincide', JSON.stringify(identity.results));
-      return json({ error:'La demostración no está disponible.' },404);
-    }
+    const business=await env.DB.prepare(`SELECT b.id FROM pos_businesses b WHERE ${demoBusinessIdentity} ORDER BY (b.code=?) DESC LIMIT 1`).bind(TECH_DEMO_CODE,TECH_DEMO_CODE).first<{id:number}>();
+    if (!business) return json({ error:'La demostración no está disponible.' },404);
     const businessId=Number(business.id);
-    let user = await env.DB.prepare("SELECT id FROM pos_users WHERE business_id=? AND username='demostracion'").bind(businessId).first<{id:number}>();
+    let user = await env.DB.prepare("SELECT id FROM pos_users WHERE business_id=? AND username='demostracion' AND role='owner'").bind(businessId).first<{id:number}>();
     if (!user) {
       await env.DB.prepare("INSERT INTO pos_users (business_id,name,username,email,password_hash,role,permissions,created_at) VALUES (?,'Demostración','demostracion',?,?,'owner','[]',?) ON CONFLICT (business_id,username) DO NOTHING")
         .bind(businessId,TECH_DEMO_EMAIL,await hashPassword(token()),now()).run();
-      user = await env.DB.prepare("SELECT id FROM pos_users WHERE business_id=? AND username='demostracion'").bind(businessId).first<{id:number}>();
+      user = await env.DB.prepare("SELECT id FROM pos_users WHERE business_id=? AND username='demostracion' AND role='owner'").bind(businessId).first<{id:number}>();
     }
     if (!user) return json({error:'No se pudo abrir la demostración.'},503);
     await seedDemoData(businessId,Number(user.id));
@@ -981,10 +979,10 @@ export async function POST(request: Request) {
   }
   if (data.action === 'login') {
     const businessCode = String(data.businessCode || '').trim().toUpperCase();
-    const user = await env.DB.prepare("SELECT u.*,b.status AS business_status,b.code AS business_code FROM pos_users u JOIN pos_businesses b ON b.id=u.business_id WHERE u.username=? AND u.disabled_at IS NULL AND (?='' OR b.code=?)").bind(String(data.username || '').trim().toLowerCase(),businessCode,businessCode).first<any>();
+    const user = await env.DB.prepare("SELECT u.*,b.status AS business_status,b.plan AS business_plan FROM pos_users u JOIN pos_businesses b ON b.id=u.business_id WHERE u.username=? AND u.disabled_at IS NULL AND (?='' OR b.code=?)").bind(String(data.username || '').trim().toLowerCase(),businessCode,businessCode).first<any>();
     if (!user || !(await validPassword(String(data.password || ''), user.password_hash))) return json({ error: 'Usuario o contraseña incorrectos.' }, 401);
     if (user.business_status !== 'active') return json({ error: 'Tu acceso está suspendido. Actualiza tu método de pago o comunícate con DitaEssence para reactivarlo.' }, 403);
-    const safeUser = { id: user.id, name: user.name, username: user.username, role: user.role, permissions: JSON.parse(user.permissions || '[]'), businessId: Number(user.business_id || 1), demo:user.business_code===TECH_DEMO_CODE };
+    const safeUser = { id: user.id, name: user.name, username: user.username, role: user.role, permissions: JSON.parse(user.permissions || '[]'), businessId: Number(user.business_id || 1), demo:user.business_plan==='demo' };
     return json({ user: safeUser, cashShift: await activeCashShift(safeUser) }, 200, { 'Set-Cookie': await session(request,user.id, safeUser.businessId) });
   }
   if (data.action === 'open-cash') {
