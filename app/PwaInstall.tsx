@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { Download, Smartphone } from 'lucide-react';
+import { useActionConfirmation } from './use-action-confirmation';
 
 type InstallPromptEvent = Event & {
   prompt: () => Promise<void>;
@@ -11,6 +12,7 @@ type InstallPromptEvent = Event & {
 export function PwaInstallButton({ full = false }: { full?: boolean }) {
   const [prompt, setPrompt] = useState<InstallPromptEvent | null>(null);
   const [installed, setInstalled] = useState(false);
+  const { ask, confirmation } = useActionConfirmation();
 
   useEffect(() => {
     const standalone = window.matchMedia('(display-mode: standalone)').matches || Boolean((navigator as Navigator & { standalone?: boolean }).standalone);
@@ -34,8 +36,8 @@ export function PwaInstallButton({ full = false }: { full?: boolean }) {
   const install = async () => {
     if (prompt) { await prompt.prompt(); await prompt.userChoice; setPrompt(null); return; }
     const apple = /iphone|ipad|ipod/i.test(navigator.userAgent);
-    window.alert(apple ? 'En iPhone: toca Compartir y luego “Agregar a pantalla de inicio”.' : 'Abre el menú del navegador y elige “Instalar aplicación” o “Agregar a pantalla de inicio”.');
+    await ask({ title: 'Instalar DitaPOS Tech', description: apple ? 'En iPhone, toca Compartir y elige Agregar a pantalla de inicio.' : 'Abre el menú del navegador y elige Instalar aplicación o Agregar a pantalla de inicio.', label: 'Entendido', notice: true });
   };
 
-  return <button type="button" className={`pwa-install ${full ? 'is-full' : ''}`} onClick={() => void install()} aria-label="Instalar DitaPOS Tech como aplicación">{full ? <Smartphone /> : <Download />}<span>Instalar app</span></button>;
+  return <><button type="button" className={`pwa-install ${full ? 'is-full' : ''}`} onClick={() => void install()} aria-label="Instalar DitaPOS Tech como aplicación">{full ? <Smartphone /> : <Download />}<span>Instalar app</span></button>{confirmation}</>;
 }

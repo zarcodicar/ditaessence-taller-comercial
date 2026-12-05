@@ -1,4 +1,4 @@
-const CACHE = 'dtc-stage-shell-v6';
+const CACHE = 'dtc-stage-shell-v7';
 const SHELL = ['/', '/manifest.webmanifest', '/ditapos-logo-oficial.png?v=2'];
 
 self.addEventListener('install', event => {

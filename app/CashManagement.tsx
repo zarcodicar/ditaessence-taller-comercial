@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowDownCircle, ArrowUpCircle, Banknote, ClipboardCheck, History, Laptop, LockKeyhole, PlusCircle, Printer, RefreshCw, UserRound, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { useActionConfirmation } from './use-action-confirmation';
 import { Switch } from '@/components/ui/switch';
 import { cashCategories, cashDenominations } from './cash-settings';
 import { DateRangePicker } from './DateRangePicker';
@@ -56,6 +57,7 @@ export function CashManagement(props: Props) {
 }
 
 function CashOperations({ shift, paper, canOpen, canClose, canSeeFinancials, canManageCash, canRecordMovements, onShiftChange, onNotice, onClosed }: Props & { onClosed: () => Promise<void> }) {
+  const { ask, confirmation } = useActionConfirmation();
   const [opening, setOpening] = useState('');
   const [amount, setAmount] = useState('');
   const [type, setType] = useState<'in' | 'out'>('in');
@@ -153,7 +155,7 @@ function CashOperations({ shift, paper, canOpen, canClose, canSeeFinancials, can
   async function close(event: React.FormEvent) {
     event.preventDefault();
     if (!hasCount || (needsObservation && !observation.trim()) || inFlight.current) return;
-    if (!window.confirm('¿Confirmas el cierre con ' + money.format(counted) + ' de efectivo contado?')) return;
+    if (!await ask({ title: 'Confirmar cierre de caja', description: 'Se registrarán ' + money.format(counted) + ' de efectivo contado.', label: 'Cerrar caja' })) return;
     const result = await send('close-cash', { shiftId: shift.id, countedAmount: counted, observation });
     if (!result) return;
     finishClosing(result);
@@ -268,7 +270,7 @@ function CashOperations({ shift, paper, canOpen, canClose, canSeeFinancials, can
       <label>Observación {needsObservation && '(obligatoria)'}<textarea value={observation} maxLength={500} onChange={event => setObservation(event.target.value)} required={needsObservation} /></label>
       <Button type="submit" disabled={busy || !hasCount || (needsObservation && !observation.trim())}><ClipboardCheck />Confirmar cierre</Button>
     </form>}
-    {parkedPanel}{reconciliationDialog}{closedReceipt}
+    {parkedPanel}{reconciliationDialog}{closedReceipt}{confirmation}
   </section>;
 }
 

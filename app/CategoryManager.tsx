@@ -16,6 +16,7 @@ export function CategoryManager({ products, close, submit, onCreated }: {product
   const [draft,setDraft]=useState<CategoryEntry>(empty);
   const [original,setOriginal]=useState('');
   const [target,setTarget]=useState('');
+  const [reassigning,setReassigning]=useState(false);
   const [error,setError]=useState('');
   const [busy,setBusy]=useState(true);
   useEffect(()=>{
@@ -23,7 +24,7 @@ export function CategoryManager({ products, close, submit, onCreated }: {product
     void submit({operation:'read'}).then(setDirectory).catch(e=>setError(e.message)).finally(()=>setBusy(false));
   },[]);
   const save=async (input:any)=>{
-    setBusy(true);setError('');
+    setReassigning(false);setBusy(true);setError('');
     try {
       const next=await submit(input);
       setDirectory(next);
@@ -43,7 +44,7 @@ export function CategoryManager({ products, close, submit, onCreated }: {product
       <ul className="category-admin-list">
         {matches.map(entry=>{
           const count=products.filter(product=>key(product.category)===key(entry.name)).length;
-          return <li key={entry.name}><span><b>{entry.name}</b><small>{count} {count===1?'producto':'productos'} · {entry.archived?'Archivada':entry.quick?'Acceso rápido':'Activa'}</small></span><Button variant="outline" disabled={busy} onClick={()=>{setDraft(entry);setOriginal(entry.name);setTarget('');}}>Editar</Button><Button variant="outline" disabled={busy} onClick={()=>void save({operation:entry.archived?'activate':'archive',category:entry.name})}>{entry.archived?'Reactivar':'Archivar'}</Button></li>;
+          return <li key={entry.name}><span><b>{entry.name}</b><small>{count} {count===1?'producto':'productos'} · {entry.archived?'Archivada':entry.quick?'Acceso rápido':'Activa'}</small></span><Button variant="outline" disabled={busy} onClick={()=>{setDraft(entry);setOriginal(entry.name);setTarget('');setReassigning(false);}}>Editar</Button><Button variant="outline" disabled={busy} onClick={()=>void save({operation:entry.archived?'activate':'archive',category:entry.name})}>{entry.archived?'Reactivar':'Archivar'}</Button></li>;
         })}
       </ul>
       {!matches.length && <p>{busy?'Cargando categorías…': search?'No hay coincidencias.':'Crea la primera categoría del negocio.'}</p>}
@@ -60,10 +61,13 @@ export function CategoryManager({ products, close, submit, onCreated }: {product
         {original && <Button variant="outline" type="button" onClick={()=>{setOriginal('');setDraft({...empty,order:directory.categories.length+1});}}>Nueva categoría</Button>}
       </form>
       {original && <section className="category-admin-reassign">
-        <label>Reasignar todos los productos a<select value={target} onChange={event=>setTarget(event.target.value)}>
+        <label>Reasignar todos los productos a<select value={target} onChange={event=>{setTarget(event.target.value);setReassigning(false);}}>
           <option value="">Selecciona una categoría</option>{directory.categories.filter(entry=>!entry.archived && key(entry.name)!==key(original)).map(entry=><option key={entry.name}>{entry.name}</option>)}
         </select></label>
-        <Button variant="outline" type="button" disabled={!target || busy} onClick={()=>{if(window.confirm('¿Reasignar todos los productos de esta categoría?'))void save({operation:'reassign',category:original,target});}}>Reasignar productos</Button>
+        {reassigning ? <div role="status"><p>Todos los productos de {original} pasarán a {target}.</p>
+          <Button variant="outline" type="button" disabled={busy} onClick={()=>setReassigning(false)}>Cancelar</Button>
+          <Button className="inventory-primary" type="button" disabled={!target || busy} onClick={()=>void save({operation:'reassign',category:original,target})}>Confirmar reasignación</Button>
+        </div> : <Button variant="outline" type="button" disabled={!target || busy} onClick={()=>setReassigning(true)}>Reasignar productos</Button>}
       </section>}
       {error && <p className="workflow-error" role="alert">{error}</p>}
     </div>

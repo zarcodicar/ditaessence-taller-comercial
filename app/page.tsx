@@ -152,6 +152,7 @@ export default function Home() {
   const lastSavedState = useRef('');
   const [saveCycle, setSaveCycle] = useState(0);
   const serverUpdatedAt = useRef('');
+  const workspaceVersion = useRef('');
   const lastValuationRefresh = useRef(Date.now());
   const [repairForm, setRepairForm] = useState({ customer: '', phone: '', device: '', problem: '', deposit: '' });
   const nav = [{ label: 'Punto de venta', icon: <ShoppingBag /> }, { label: 'Caja y movimientos', icon: <ReceiptText /> }, { label: 'Ventas', icon: <ReceiptText /> }, { label: 'Inventario', icon: <Box /> }, { label: 'Órdenes de servicio', icon: <Wrench /> }, { label: 'Devoluciones y ajustes', icon: <Undo2 /> }, ...(activeRole === 'owner' ? [{ label: 'Pago de técnicos', icon: <CircleDollarSign /> }] : []), { label: 'Reportes', icon: <BarChart3 /> }, ...(activeRole === 'owner' ? [{ label: 'Notificaciones', icon: <Bell /> }] : [])];
@@ -205,7 +206,7 @@ export default function Home() {
     }).then(async response => {
       mayResume=response.status>=500;
       if (!response.ok) throw new Error('Sin conexión');
-      return response.json() as Promise<{accessStatus?:string;user:any;workers?:any[];notificationCounts?:NotificationCounts;cashShift?:any;businessState?:any}>;
+      return response.json() as Promise<{accessStatus?:string;user:any;workers?:any[];notificationCounts?:NotificationCounts;cashShift?:any;businessState?:any;workspaceVersion?:string}>;
     }).then(data => {
       if (!data.user && data.accessStatus === 'suspended') setAccessError('Tu acceso está suspendido. Actualiza tu método de pago o comunícate con DitaEssence para reactivarlo.');
       else if (data.user) setAccessError('');
@@ -215,6 +216,7 @@ export default function Home() {
       setWorkers(data.workers || []);
       setNotificationCounts(data.notificationCounts || {unread:0,critical:0,warning:0});
       setCashShift(data.cashShift || null);
+      workspaceVersion.current = data.workspaceVersion || '';
       if (data.businessState) {
         serverUpdatedAt.current = data.businessState.updatedAt || '';
         const loadedProducts = data.businessState.products || [];
@@ -481,11 +483,15 @@ export default function Home() {
       if (document.visibilityState !== 'visible' || syncingSales.current || savingBusiness.current) return;
       try {
         const requestedBusinessCode = new URLSearchParams(window.location.search).get('business')?.trim() || '';
-        const response = await connectionRequest(`/api/auth${requestedBusinessCode ? `?business=${encodeURIComponent(requestedBusinessCode)}` : ''}`);
+        const query = new URLSearchParams();
+        if (requestedBusinessCode) query.set('business', requestedBusinessCode);
+        if (workspaceVersion.current && !account.offlineOnly) query.set('knownState', workspaceVersion.current);
+        const response = await connectionRequest('/api/auth?' + query);
         if (response.status>=500) { setOnline(false); return; }
         if (!response.ok) return;
-        const data = await response.json() as { user?: { id:number; businessId:number; role:'owner'|'worker'; permissions:string[] }; businessState?: any; accessStatus?: string; cashShift?: any; workers?: any[]; notificationCounts?: NotificationCounts };
+        const data = await response.json() as { user?: { id:number; businessId:number; role:'owner'|'worker'; permissions:string[] }; businessState?: any; accessStatus?: string; cashShift?: any; workers?: any[]; notificationCounts?: NotificationCounts; workspaceVersion?: string };
         if (!data.user) {
+          workspaceVersion.current = '';
           setAccessError(data.accessStatus === 'suspended'
             ? 'Tu acceso está suspendido. Actualiza tu método de pago o comunícate con DitaEssence para reactivarlo.'
             : 'Tu sesión finalizó. Inicia sesión nuevamente para continuar.');
@@ -505,6 +511,9 @@ export default function Home() {
           return;
         }
         setCashShift(data.cashShift || null);
+        setWorkers(data.workers || []);
+        setNotificationCounts(data.notificationCounts || {unread:0,critical:0,warning:0});
+        workspaceVersion.current = data.workspaceVersion || '';
         const remoteUpdate = data.businessState?.updatedAt || '';
         const identityChanged = Number(data.user.id)!==Number(account.id) || Number(data.user.businessId)!==Number(account.businessId);
         const permissionsChanged = Boolean(account.offlineOnly) || data.user.role!==account.role || JSON.stringify(data.user.permissions)!==JSON.stringify(account.permissions);
@@ -534,8 +543,6 @@ export default function Home() {
         setCategories(categoryNames(loadedProducts, data.businessState.categories || []));
         setReceiptSettings(normalizeReceiptSettings(data.businessState.receiptSettings));
         lastSavedState.current = businessStateSignature(loadedProducts, data.businessState.sales || [], categoryNames(loadedProducts, data.businessState.categories || []), normalizeReceiptSettings(data.businessState.receiptSettings));
-        setWorkers(data.workers || []);
-        setNotificationCounts(data.notificationCounts || {unread:0,critical:0,warning:0});
       } catch { setOnline(false); }
     };
     const onVisible = () => { if (document.visibilityState === 'visible') void refresh(); };
@@ -680,7 +687,7 @@ export default function Home() {
   const changeRepair = (id: string) => setRepairs((old) => old.map((r) => r.id === id ? { ...r, status: r.status === 'Recibido' ? 'Diagnóstico' : r.status === 'Diagnóstico' ? 'En reparación' : r.status === 'En reparación' ? 'Listo' : 'Listo' } : r));
 
   if (!authReady) return isDemo ? <main className="auth-shell demo-boot" aria-label="Abriendo demostración" /> : <main className="auth-shell"><div className="auth-card"><img className="auth-brand" src="/ditapos-logo-oficial.png" alt="DitaPOS" /><b>DitaPOS Tech</b><p>Preparando acceso seguro…</p></div></main>;
-  if (!account) return <Login online={online} initialError={accessError} onLogin={(user, activeShift, sessionData) => { const loadedProducts = sessionData?.businessState?.products || []; const loadedSales = sessionData?.businessState?.sales || []; const loadedCategories = categoryNames(loadedProducts, sessionData?.businessState?.categories || []); const loadedSettings = normalizeReceiptSettings(sessionData?.businessState?.receiptSettings); serverUpdatedAt.current = sessionData?.businessState?.updatedAt || ''; lastSavedState.current = businessStateSignature(loadedProducts, loadedSales, loadedCategories, loadedSettings); setAccessError(''); saveLocal(PENDING_LOGOUT,false); setPendingSales(pendingSalesFor(saleQueueKey(user))); setAccount(user); setActiveRole(user.role === 'worker' ? 'worker' : 'owner'); setCashShift(activeShift || null); setWorkers(sessionData?.workers || []); setNotificationCounts({unread:0,critical:0,warning:0}); setProducts(loadedProducts); setSalesHistory(loadedSales); setCategories(loadedCategories); setCategoryPrefs(categoryDirectory(sessionData?.businessState?.categoryPreferences,[])); setReceiptSettings(loadedSettings); setBusinessReady(true); }} />;
+  if (!account) return <Login online={online} initialError={accessError} onLogin={(user, activeShift, sessionData) => { const loadedProducts = sessionData?.businessState?.products || []; const loadedSales = sessionData?.businessState?.sales || []; const loadedCategories = categoryNames(loadedProducts, sessionData?.businessState?.categories || []); const loadedSettings = normalizeReceiptSettings(sessionData?.businessState?.receiptSettings); serverUpdatedAt.current = sessionData?.businessState?.updatedAt || ''; lastSavedState.current = businessStateSignature(loadedProducts, loadedSales, loadedCategories, loadedSettings); setAccessError(''); workspaceVersion.current = ''; saveLocal(PENDING_LOGOUT,false); setPendingSales(pendingSalesFor(saleQueueKey(user))); setAccount(user); setActiveRole(user.role === 'worker' ? 'worker' : 'owner'); setCashShift(activeShift || null); setWorkers(sessionData?.workers || []); setNotificationCounts({unread:0,critical:0,warning:0}); setProducts(loadedProducts); setSalesHistory(loadedSales); setCategories(loadedCategories); setCategoryPrefs(categoryDirectory(sessionData?.businessState?.categoryPreferences,[])); setReceiptSettings(loadedSettings); setBusinessReady(true); }} />;
   const workspaceSection=onlineSession ? section : 'Punto de venta';
   const connectionLabel=!onlineSession ? 'Sin conexión' : syncStatus==='running' ? 'Sincronizando' : pendingCount && syncStatus==='error' ? 'Error de sincronización' : pendingCount ? 'Operaciones pendientes' : 'En línea';
   const unconfirmedCheckout = terminalPendingCount > 0 || Boolean(pendingSales.length && syncStatus !== 'error');
@@ -731,7 +738,7 @@ export default function Home() {
           const result = await response.json() as {error?:string;businessState?:unknown};
           if (!response.ok || !result.businessState) throw new Error(result.error || "No fue posible guardar las unidades.");
           applyBusinessState(result.businessState);
-        }} update={(product) => setProducts((old) => old.map((p) => p.id === product.id ? product : p))} remove={(id) => setProducts((old) => old.filter((p) => p.id !== id))} />}
+        }} update={(product: Product) => setProducts((old) => old.map((p) => p.id === product.id ? product : p))} remove={(id: number) => setProducts((old) => old.filter((p) => p.id !== id))} />}
         {workspaceSection === 'Órdenes de servicio' && <ServiceOrders initialSearch={notificationSource?.entity_id} canCreate={allowsOperation(account,"Crear órdenes de servicio")} canProcess={allowsOperation(account,"Procesar reparaciones")} canChangeStatus={allowsOperation(account,"Cambiar estado de órdenes")} canTakePayment={allowsOperation(account,"Registrar pagos de reparaciones")} canSetValue={allowsOperation(account,"Definir valores de reparación")} canRecordPartCosts={allowsOperation(account,"Registrar repuestos comprados")} canFinalize={allowsOperation(account,"Finalizar reparaciones")} canDeliver={allowsOperation(account,"Entregar equipos")} key={saleQueueKey(account)} storageScope={saleQueueKey(account)} inventoryProducts={products} canManageStockParts={online && (activeRole === 'owner' || currentWorkerPermissions.includes('Gestionar repuestos de inventario'))} onInventoryChanged={applyBusinessState} receiptSettings={receiptSettings} onNotice={setNotice} onCashShift={setCashShift} isOwner={activeRole === 'owner'} />}
         {workspaceSection === 'Devoluciones y ajustes' && <ReturnsAdjustments initialReturnId={notificationSource?.entity_id} isOwner={activeRole === 'owner'} canRegister={activeRole === 'owner' || currentWorkerPermissions.includes('Registrar devoluciones')} receiptSettings={receiptSettings} onNotice={setNotice} onCashShift={setCashShift} onBusinessState={(state: any) => { if (state) applyBusinessState(state); }} />}
         {onlineSession && <div className={workspaceSection === 'Caja y movimientos' ? '' : 'hidden'}><CashManagement notificationReference={notificationSource?.entity_id} notificationEntity={notificationSource?.entity_type} shift={cashShift} paper={receiptSettings.paper} canSeeFinancials={Boolean(cashShift && cashShift.opening_amount !== undefined)} canManageCash={activeRole === 'owner'} canOpen={allowsOperation(account,'Abrir caja')} canClose={allowsOperation(account,'Cerrar caja')} canRecordMovements={allowsOperation(account,'Registrar movimientos de caja')} onShiftChange={setCashShift} onNotice={setNotice} /></div>}

@@ -26,7 +26,7 @@ export function InventoryImport({ products, onSaved, onClose }: { products: { ba
       let table: unknown[][];
       if (/\.xlsx$/i.test(file.name)) table = await readExcel(file);
       else if (/\.csv$/i.test(file.name)) {
-        const parsed = Papa.parse<string[]>(await file.text(), { skipEmptyLines: 'greedy' });
+        const parsed = Papa.parse(await file.text(), { skipEmptyLines: 'greedy' });
         if (parsed.errors.length) throw new Error('El CSV tiene separadores o comillas inválidos.');
         table = parsed.data;
       } else throw new Error('Selecciona un archivo CSV o Excel .xlsx.');

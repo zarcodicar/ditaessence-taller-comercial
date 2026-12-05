@@ -249,7 +249,7 @@ export function InventoryControl({
       'Stock mínimo',
       'Estado',
     ];
-    const rows = products.map((p: any) => [
+    const rows: (string | number)[][] = products.map((p: any) => [
       p.name,
       categories.includes(p.category) ? p.category : '',
       p.barcode || p.sku,
@@ -546,7 +546,7 @@ export function InventoryControl({
       {importOpen && <InventoryImport products={products} onSaved={onReceived} onClose={() => setImportOpen(false)} />}
       {labelProduct && <InventoryLabel product={labelProduct} onClose={() => setLabelProduct(null)} />}
       {unitList !== null && <InventoryHistory productId={unitList} showUnits onClose={() => setUnitList(null)} />}
-      {history !== null && <InventoryHistory productId={history} productName={products.find(product => String(product.id) === history)?.name} onClose={() => setHistory(null)} />}
+      {history !== null && <InventoryHistory productId={history} productName={products.find((product: { id: number | string; name: string }) => String(product.id) === history)?.name} onClose={() => setHistory(null)} />}
       {movement && <div className="inventory-modal-backdrop"><form className="inventory-modal inventory-reception" role="dialog" aria-modal="true" aria-label="Movimiento de inventario" onSubmit={registerMovement}>
         <h3>{movement.action === "adjust-inventory" ? "Ajustar existencias" : movement.reactivate ? "Reactivar producto" : "Archivar producto"} · {movement.name}</h3>
         {movement.action === "adjust-inventory" && <fieldset>

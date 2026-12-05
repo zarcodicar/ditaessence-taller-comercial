@@ -50,12 +50,15 @@ const recoveryActions = new Map<string, [string, number, number]>([
   ['account-recovery-confirm', ['recovery-confirm', 12, 60 * 60 * 1000]],
   ['login', ['login', 15, 15 * 60 * 1000]],
 ]);
+function publicActionKey(request: Request, name: string) {
+  const ip = String(request.headers.get('x-forwarded-for') || '').split(',')[0].trim() || 'unknown';
+  return name + ':' + ip;
+}
 function limitPublicAction(request: Request, action: string) {
   const config = recoveryActions.get(action); if (!config) return null;
   const nowMs = Date.now();
   if (requestBuckets.size > 5_000) for (const [key, value] of requestBuckets) if (value.resetAt <= nowMs) requestBuckets.delete(key);
-  const ip = String(request.headers.get('x-forwarded-for') || '').split(',')[0].trim() || 'unknown';
-  const [name, max, windowMs] = config; const key = `${name}:${ip}`; const bucket = requestBuckets.get(key);
+  const [name, max, windowMs] = config; const key = publicActionKey(request, name); const bucket = requestBuckets.get(key);
   if (!bucket || nowMs >= bucket.resetAt) { requestBuckets.set(key, { count: 1, resetAt: nowMs + windowMs }); return null; }
   bucket.count += 1; if (bucket.count <= max) return null;
   return json({ error: 'Demasiados intentos. Espera unos minutos e intenta nuevamente.' }, 429, { 'Retry-After': String(Math.max(1, Math.ceil((bucket.resetAt - nowMs) / 1000))) });
@@ -709,6 +712,29 @@ export async function GET(request: Request) {
     }));
     return json(businessPayload({ orders },user));
   }
+  if (url.searchParams.get('resource') === 'sale-return-context') {
+    if (!user || !canUseReturns(user)) return json({ error: 'No tienes permiso para consultar devoluciones.' }, 403);
+    const number = url.searchParams.get('number')?.trim() || '';
+    if (!number || number.length > 120) return json({ error: 'Selecciona un comprobante válido.' }, 400);
+    const state = await env.DB.prepare('SELECT sales FROM pos_business_state WHERE business_id=?')
+      .bind(user.businessId).first<{ sales: string }>();
+    const sales = JSON.parse(state?.sales || '[]');
+    const sale = sales.find((entry: { number?: string; status?: string }) => entry.number === number && entry.status !== 'voided');
+    if (!sale) return json({ error: 'La venta no está disponible para devoluciones.' }, 404);
+    const prior = await getPriorSaleReturns(env.DB, user.businessId, sale);
+    const quantities = new Map<string, number>();
+    const unitIds = new Set<string>();
+    let refunded = 0;
+    for (const record of prior) {
+      refunded += saleAmount(record.amount);
+      for (const line of JSON.parse(record.items || '[]')) {
+        const id = String(line.id);
+        quantities.set(id, (quantities.get(id) || 0) + saleAmount(line.qty));
+        if (Array.isArray(line.unitIds)) for (const unitId of line.unitIds) unitIds.add(String(unitId));
+      }
+    }
+    return json({ refunded, quantities: Object.fromEntries(quantities), unitIds: [...unitIds] });
+  }
   if (url.searchParams.get('resource') === 'returns-dashboard') {
     if (!user || !canUseReturns(user)) return json({ error: 'No tienes permiso para gestionar devoluciones.' }, 403);
     const [orders, state, returns] = await Promise.all([
@@ -874,12 +900,28 @@ export async function GET(request: Request) {
   const workers = user?.role === 'owner' ? await env.DB.prepare("SELECT id, name, username, role, permissions, employee_id, disabled_at FROM pos_users WHERE business_id=? AND role='worker' ORDER BY name").bind(user.businessId).all<any>() : null;
   if (user?.role === 'owner') await scanNotificationIncidents(user.businessId).catch(()=>{});
   const notifications = user?.role === 'owner' ? await notificationCounts(user.businessId) : null;
-  const state = user ? await env.DB.prepare('SELECT products, sales, categories, category_preferences, receipt_settings, category_catalog_version, updated_at FROM pos_business_state WHERE business_id=?').bind(user.businessId).first<any>() : null;
-  return json(businessPayload({ initialized: Number(count?.count || 0) > 0, setupProtected: Boolean(SETUP_TOKEN), accessStatus, user, workers: workers?.results.map(worker => ({ ...worker, permissions: JSON.parse(worker.permissions || '[]') })) || [], notificationCounts: notifications, cashShift: await activeCashShift(user), businessState: state ? { products: JSON.parse(state.products || '[]'), sales: canReadSales(user) ? JSON.parse(state.sales || '[]') : [], categories: Number(state.category_catalog_version || 0) >= 1 ? JSON.parse(state.categories || '[]') : [], categoryPreferences: JSON.parse(state.category_preferences || '{}'), receiptSettings: receiptSettings(JSON.parse(state.receipt_settings || '{}')), updatedAt: state.updated_at } : null }, user), 200, clearMismatchedSession ? { 'Set-Cookie': `${SESSION}=; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age=0` } : {});
+  const knownState = url.searchParams.get('knownState') || '';
+  function workspaceTag(updatedAt: string) {
+    return createHash('sha256').update(JSON.stringify([user.businessId, user.id, user.role, user.permissions, updatedAt])).digest('hex');
+  }
+  const revision = user && /^[a-f0-9]{64}$/.test(knownState)
+    ? await env.DB.prepare('SELECT updated_at FROM pos_business_state WHERE business_id=?').bind(user.businessId).first<{ updated_at: string }>()
+    : null;
+  const unchanged = Boolean(user && revision && workspaceTag(revision.updated_at) === knownState);
+  const state = user && !unchanged ? await env.DB.prepare('SELECT products, sales, categories, category_preferences, receipt_settings, category_catalog_version, updated_at FROM pos_business_state WHERE business_id=?').bind(user.businessId).first<any>() : null;
+  const workspaceVersion = unchanged ? knownState : state ? workspaceTag(state.updated_at) : undefined;
+  return json(businessPayload({ initialized: Number(count?.count || 0) > 0, setupProtected: Boolean(SETUP_TOKEN), accessStatus, user, workers: workers?.results.map(worker => ({ ...worker, permissions: JSON.parse(worker.permissions || '[]') })) || [], notificationCounts: notifications, cashShift: await activeCashShift(user), workspaceVersion, businessState: state ? { products: JSON.parse(state.products || '[]'), sales: canReadSales(user) ? JSON.parse(state.sales || '[]') : [], categories: Number(state.category_catalog_version || 0) >= 1 ? JSON.parse(state.categories || '[]') : [], categoryPreferences: JSON.parse(state.category_preferences || '{}'), receiptSettings: receiptSettings(JSON.parse(state.receipt_settings || '{}')), updatedAt: state.updated_at } : null }, user), 200, clearMismatchedSession ? { 'Set-Cookie': `${SESSION}=; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age=0` } : {});
 }
 export async function POST(request: Request) {
   try {
-  await tables(); const data = await request.json<any>();
+  let body: unknown;
+  try { body = await request.json(); } catch { return json({ error: 'Solicitud JSON inválida.' }, 400); }
+  if (!body || typeof body !== 'object' || Array.isArray(body) ||
+    !('action' in body) || typeof body.action !== 'string' || !body.action) {
+    return json({ error: 'Selecciona una acción válida.' }, 400);
+  }
+  await tables();
+  const data = body as { action: string; [key: string]: any };
   const limited = limitPublicAction(request, String(data?.action || '')); if (limited) return limited;
   if (data.action !== 'login' && recoveryActions.has(data.action) &&
       (String(data.businessCode || '').trim().toLowerCase()===TECH_DEMO_CODE || (await current(request))?.demo)) {
@@ -1006,6 +1048,7 @@ export async function POST(request: Request) {
     return result?json({user:result.user},201,{'Set-Cookie':result.cookie}):json({error:'El propietario ya fue creado.'},409);
   }
   if (data.action === 'login') {
+    const attempt = requestBuckets.get(publicActionKey(request, 'login'));
     const businessCode = String(data.businessCode || '').trim().toUpperCase();
     const username=String(data.username || '').trim().toLowerCase();
     const password=String(data.password || '');
@@ -1023,6 +1066,7 @@ export async function POST(request: Request) {
     });
     if (!authenticated) return json({error:'Usuario o contraseña incorrectos.'},401);
     if ('suspended' in authenticated) return json({error:'El acceso a tu negocio está suspendido.'},403);
+    if (attempt) attempt.count = Math.max(0, attempt.count - 1);
     return json({user:authenticated.user,cashShift:await activeCashShift(authenticated.user)},200,{'Set-Cookie':authenticated.cookie});
   }
   if (['offline-terminal-authorize','offline-terminal-status','offline-terminal-drain','offline-terminal-review','cash-reconciliation-start','cash-reconciliation-status','cash-reconciliation-park','cash-offline-conflict-reject','cash-parked-shifts'].includes(data.action)) {
@@ -2423,7 +2467,7 @@ export async function POST(request: Request) {
     if (data.action === 'mark-notifications-read') {
       if (data.ids === undefined) await env.DB.prepare('UPDATE pos_notifications SET read_at=? WHERE business_id=? AND archived_at IS NULL AND read_at IS NULL').bind(now(),owner.businessId).run();
       else {
-        const ids = Array.isArray(data.ids) ? data.ids.map(Number).filter(id=>Number.isSafeInteger(id)&&id>0).slice(0,100) : [];
+        const ids = Array.isArray(data.ids) ? (data.ids as unknown[]).map(Number).filter(id=>Number.isSafeInteger(id)&&id>0).slice(0,100) : [];
         if (!ids.length) return json({error:'Selecciona notificaciones válidas.'},400);
         await env.DB.prepare(`UPDATE pos_notifications SET read_at=? WHERE business_id=? AND archived_at IS NULL AND read_at IS NULL AND id IN (${ids.map(()=>'?').join(',')})`).bind(now(),owner.businessId,...ids).run();
       }

@@ -1,4 +1,4 @@
-import { serviceDay } from './service-time.ts';
+import { serviceDay } from './service-time';
 
 type Sale = { number?: string; clientId?: string; status?: string; date?: string; createdAt?: string; voidedAt?: string; total?: number; items?: any[]; voidAdjustment?: {amountsByMethod?: Record<string,number>} };
 
