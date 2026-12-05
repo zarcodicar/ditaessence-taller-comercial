@@ -401,9 +401,9 @@ async function initializeTables() {
   await env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_pos_returns_created ON pos_returns(created_at DESC)').run();
 }
 function cookie(request: Request) { return request.headers.get('cookie')?.split(';').map(item => item.trim()).find(item => item.startsWith(`${SESSION}=`))?.slice(SESSION.length + 1); }
-async function current(request: Request) {
+async function current(request: Request, db: Pick<typeof env.DB,'prepare'> = env.DB, lock = false) {
   const id = cookie(request); if (!id) return null;
-  const row = await env.DB.prepare("SELECT u.id,u.name,u.username,u.role,u.permissions,s.business_id,b.plan AS business_plan FROM pos_sessions s JOIN pos_users u ON u.id=s.user_id AND u.business_id=s.business_id JOIN pos_businesses b ON b.id=s.business_id AND b.status='active' WHERE s.id=? AND s.expires_at>? AND u.disabled_at IS NULL").bind(id,now()).first<any>();
+  const row = await db.prepare("SELECT u.id,u.name,u.username,u.role,u.permissions,s.business_id,b.plan AS business_plan FROM pos_sessions s JOIN pos_users u ON u.id=s.user_id AND u.business_id=s.business_id JOIN pos_businesses b ON b.id=s.business_id AND b.status='active' WHERE s.id=? AND s.expires_at>? AND u.disabled_at IS NULL"+(lock ? ' FOR SHARE OF u,s,b' : '')).bind(id,now()).first<any>();
   if (!row) return null;
   const {business_plan, ...user}=row;
   return { ...user, businessId:Number(row.business_id || 1), demo:business_plan==='demo', permissions:JSON.parse(row.permissions || '[]') };
@@ -1012,9 +1012,11 @@ export async function POST(request: Request) {
     }
     try {
       const result = await env.DB.transaction(async db => {
+        const authorized = await current(request,db,true);
+        if (!authorized || authorized.id!==actor.id || authorized.businessId!==actor.businessId || (authorized.role !== 'owner' && !authorized.permissions?.includes('Punto de venta'))) throw new SaleValidationError('La sesión ya no está autorizada para registrar ventas.',403);
         await db.prepare('INSERT INTO pos_business_state (id, business_id, products, sales, categories, receipt_settings, category_catalog_version, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?) ON CONFLICT (id) DO NOTHING').bind(actor.businessId, actor.businessId, '[]', '[]', '[]', JSON.stringify(DEFAULT_RECEIPT_SETTINGS), now()).run();
         await db.prepare('SELECT id FROM pos_business_state WHERE business_id=? FOR UPDATE').bind(actor.businessId).first();
-        const state = await db.prepare('SELECT products, sales, categories, receipt_settings FROM pos_business_state WHERE business_id=?').bind(actor.businessId).first<any>();
+        const state = await db.prepare('SELECT products, sales, categories, receipt_settings, updated_at FROM pos_business_state WHERE business_id=?').bind(actor.businessId).first<any>();
         let products = JSON.parse(state?.products || '[]');
         const savedSales = JSON.parse(state?.sales || '[]');
         const categories = JSON.parse(state?.categories || '[]');
@@ -1028,46 +1030,44 @@ export async function POST(request: Request) {
           const clientId = String(entry?.clientId || entry?.sale?.clientId || '').trim();
           const shiftId = Number(entry?.shiftId);
           const source = entry?.sale || {};
-          if (source.actorUserId != null && Number(source.actorUserId) !== Number(actor.id)) throw new SaleValidationError('La venta pendiente pertenece a otra sesión.',403);
+          const offline = entry.offline === true;
+          if ((offline || source.actorUserId != null) && Number(source.actorUserId) !== Number(actor.id)) throw new SaleValidationError('No se puede verificar el responsable de la venta pendiente. Consérvala para revisión.',403);
           if (!clientId || clientId.length > 120 || !Number.isInteger(shiftId) || shiftId < 1) throw new SaleValidationError('Una venta pendiente no contiene una identificación válida.', 400);
           const previous = await db.prepare('SELECT sale_number,payload FROM pos_synced_sales WHERE business_id=? AND client_id=?').bind(actor.businessId, clientId).first<{ sale_number: string; payload: string }>();
           if (previous) {
             const stored = JSON.parse(previous.payload);
-            if (canReadSales(actor) || Number(stored.actorUserId) === Number(actor.id)) {
-              syncedSales.push(savedSales.find((item: any) => item.clientId === clientId) || stored);
-            }
+            if (Number(stored.actorUserId) !== Number(actor.id) || Number(stored.shiftId) !== shiftId) throw new SaleValidationError('La referencia ya pertenece a otra operación.',409);
+            syncedSales.push(savedSales.find((item: any) => item.clientId === clientId) || stored);
             synced.push({ clientId, number: previous.sale_number });
             continue;
           }
-          const shift = await db.prepare('SELECT id, status FROM pos_cash_shifts WHERE id=? AND business_id=? FOR UPDATE').bind(shiftId, actor.businessId).first<any>();
-          if (!shift) throw new SaleValidationError('No encontramos el turno de caja asociado con una venta pendiente.', 409);
+          const shift = await db.prepare('SELECT id,status,opened_at FROM pos_cash_shifts WHERE id=? AND business_id=? FOR UPDATE').bind(shiftId, actor.businessId).first<any>();
+          if (!shift || shift.status !== 'open') throw new SaleValidationError('El turno original de la venta ya no está abierto. La operación requiere revisión y el cierre se conserva.', 409);
+          const soldAt = Date.parse(source.createdAt);
+          if (offline && (!Number.isFinite(soldAt) || soldAt < Date.parse(shift.opened_at) || soldAt > Date.now()+5*60*1000)) throw new SaleValidationError('La fecha de la venta pendiente no corresponde al turno original.',409);
           const productById = new Map<string, any>(products.map((product: any) => [String(product.id), product]));
           const policy=receiptSettings(JSON.parse(state?.receipt_settings || '{}'));
           const items = (Array.isArray(source.items) ? source.items : []).map((item: any) => {
+            if (!item || typeof item!=='object') throw new SaleValidationError('La venta contiene productos inválidos.');
             const product = productById.get(String(item.id));
-            const enforcePolicy=policy.restrictPriceEdits || policy.maxDiscountPercent<100 || policy.blockBelowCost;
-            const reportedPrice=Math.max(0,Math.round(Number(item.originalPrice ?? item.price)||0));
-            const catalogPrice=product ? Number(product.price) : null;
-            if (enforcePolicy && (catalogPrice===null || !Number.isFinite(catalogPrice) || reportedPrice!==catalogPrice)) throw new SaleValidationError('El precio de catálogo cambió. Revisa el producto antes de confirmar la venta.',409);
-            const originalPrice=enforcePolicy ? catalogPrice! : reportedPrice;
-            const price=Math.max(0,Math.min(originalPrice,Math.round(Number(item.price)||0)));
-            if (price<originalPrice && policy.restrictPriceEdits && actor.role!=='owner' && !actor.permissions?.includes('Aplicar descuentos en ventas')) throw new SaleValidationError('No tienes permiso para ajustar el precio de venta.',403);
+            const originalPrice=Number(item.originalPrice ?? item.price);
+            const price=Number(item.price);
+            const qty=Number(item.qty);
+            if (!product || product.archivedAt || product.usage === 'repair' || qty > saleAmount(product.stock)) throw new SaleValidationError('Las existencias o la disponibilidad cambiaron. La venta no se aplicó.',409);
+            if (!Number.isSafeInteger(qty) || qty<1 || !Number.isSafeInteger(price) || price<0 || !Number.isSafeInteger(originalPrice) || originalPrice < price) throw new SaleValidationError('La venta contiene cantidades o precios inválidos.');
+            if (product.price == null || originalPrice!==Number(product.price)) throw new SaleValidationError('El precio original no coincide con el catálogo vigente. La venta no se recalculó y requiere revisión.',409);
+            if (price<originalPrice && policy.restrictPriceEdits && authorized.role!=='owner' && !authorized.permissions?.includes('Aplicar descuentos en ventas')) throw new SaleValidationError('No tienes permiso para ajustar el precio de venta.',403);
             if ((originalPrice-price)*100 > originalPrice*policy.maxDiscountPercent) throw new SaleValidationError('El descuento supera el máximo configurado.',409);
             if (policy.blockBelowCost && (product?.cost==null || price<Number(product.cost))) throw new SaleValidationError('El precio no cumple la política de venta del negocio.',409);
             const barcode = String(item.barcode || product?.barcode || '').trim().slice(0, 120);
             const sku = String(item.sku || product?.sku || '').trim().slice(0, 120);
-            return { unitIdentifiers: Array.isArray(item.unitIdentifiers) ? item.unitIdentifiers.map((value: unknown) => String(value).trim().toUpperCase()) : [], id: item.id, name: String(item.name || ''), barcode, sku, qty: Math.max(0, Math.floor(Number(item.qty) || 0)), price, originalPrice, discount: Math.max(0, originalPrice - price), isGift: price === 0, cost: entry.offline === true ? readSaleCostToken(item.valuationRef,item.id,actor.businessId,source.createdAt) : product?.cost == null ? null : Number(product.cost) };
+            return { unitIdentifiers: Array.isArray(item.unitIdentifiers) ? item.unitIdentifiers.map((value: unknown) => String(value).trim().toUpperCase()) : [], id: product.id, name: String(offline ? item.name || product.name : product.name), barcode, sku, qty, price, originalPrice, discount: originalPrice - price, isGift: price === 0, stockDeducted: qty, cost: offline ? readSaleCostToken(item.valuationRef,item.id,actor.businessId,source.createdAt) : product.cost == null ? null : Number(product.cost) };
           }).filter((item: any) => item.qty > 0 && item.name);
           if (items.some((item: any) => item.id == null) || new Set(items.map((item: any) => String(item.id))).size !== items.length) {
             throw new SaleValidationError('Los productos de la venta deben tener identificaciones únicas.');
           }
-          for (const item of items) {
-            const product = productById.get(String(item.id));
-            const available = saleAmount(product?.stock);
-            if (entry.offline !== true && (!product || product.archivedAt || product.usage === "repair" || item.qty > available)) throw new SaleValidationError('Las existencias cambiaron. Revisa el inventario antes de cobrar.', 409);
-            item.stockDeducted = Math.min(available, item.qty);
-          }
           const total = items.reduce((sum: number, item: any) => sum + item.qty * item.price, 0);
+          if (!Number.isSafeInteger(total) || total>2147483647 || (source.total != null && total!==Number(source.total))) throw new SaleValidationError('El total de la venta no coincide con los productos registrados.',409);
           const paymentMethods = ['Efectivo', 'Tarjeta', 'Transferencia'];
           const requestedBreakdown = source.paymentBreakdown && typeof source.paymentBreakdown === 'object' ? source.paymentBreakdown : { [String(source.payment || 'Efectivo')]: total };
           // A gift sale has a valid zero total and therefore does not require a payment method.
@@ -1103,7 +1103,7 @@ export async function POST(request: Request) {
           savedSales.unshift(sale);
           const units = items.reduce((sum: number, item: any) => sum + item.qty, 0);
           const cashAmount = Number(paymentBreakdown.Efectivo || 0), cardAmount = Number(paymentBreakdown.Tarjeta || 0), transferAmount = Number(paymentBreakdown.Transferencia || 0);
-          await db.prepare("UPDATE pos_cash_shifts SET cash_sales=cash_sales+?, card_sales=card_sales+?, transfer_sales=transfer_sales+?, sales_count=sales_count+1, units_sold=units_sold+?, expected_amount=CASE WHEN status='closed' THEN COALESCE(expected_amount, 0)+? ELSE expected_amount END, difference=CASE WHEN status='closed' THEN COALESCE(difference, 0)-? ELSE difference END WHERE id=?").bind(cashAmount, cardAmount, transferAmount, units, cashAmount, cashAmount, shiftId).run();
+          await db.prepare("UPDATE pos_cash_shifts SET cash_sales=cash_sales+?,card_sales=card_sales+?,transfer_sales=transfer_sales+?,sales_count=sales_count+1,units_sold=units_sold+? WHERE business_id=? AND id=? AND status='open'").bind(cashAmount, cardAmount, transferAmount, units, actor.businessId, shiftId).run();
           await db.prepare('INSERT INTO pos_synced_sales (business_id, client_id, sale_number, payload, synced_at) VALUES (?, ?, ?, ?, ?) RETURNING client_id').bind(actor.businessId, clientId, saleNumber, JSON.stringify(sale), now()).run();
           const originalTotal = items.reduce((sum: number,item: any) => sum + item.originalPrice * item.qty,0);
           const discountPercent = originalTotal ? items.reduce((sum: number,item: any)=>sum+(item.originalPrice-item.price)*item.qty,0)*100/originalTotal : 0;
@@ -1114,8 +1114,8 @@ export async function POST(request: Request) {
           applied += 1;
         }
 
-        const updatedAt = now();
-        await db.prepare('UPDATE pos_business_state SET products=?, sales=?, categories=?, category_catalog_version=1, updated_at=? WHERE business_id=?').bind(JSON.stringify(products), JSON.stringify(savedSales), JSON.stringify(categories), updatedAt, actor.businessId).run();
+        const updatedAt = applied ? now() : state?.updated_at;
+        if (applied) await db.prepare('UPDATE pos_business_state SET products=?, sales=?, categories=?, category_catalog_version=1, updated_at=? WHERE business_id=?').bind(JSON.stringify(products), JSON.stringify(savedSales), JSON.stringify(categories), updatedAt, actor.businessId).run();
         return { syncedSales, businessState: { products, sales: canReadSales(actor) ? savedSales : [], categories, receiptSettings: receiptSettings(JSON.parse(state?.receipt_settings || '{}')), synced, updatedAt } };
       });
       return json(businessPayload({ ok: true, ...result, cashShift: await activeCashShift(actor) }, actor));

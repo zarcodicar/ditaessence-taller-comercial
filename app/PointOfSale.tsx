@@ -19,7 +19,7 @@ const CATALOG_PAGE_SIZE = 18;
 const EMPTY_SPLIT = { Efectivo: '', Tarjeta: '', Transferencia: '' };
 const moneyInput = (value: string | number) => { const digits = String(value ?? '').replace(/\D/g, ''); return digits ? `$ ${Number(digits).toLocaleString('es-CO')}` : ''; };
 
-export function PointOfSale({ categoryPrefs, cashOpen, canSeeCosts, canAdjustPrice = true, products, cart, cartPrices = {}, setCartPrice, total, search, setSearch, add, setQty, checkout, receiptSettings = DEFAULT_RECEIPT_SETTINGS, onNotice, onCashShift, onFirstProduct, onOpenCash }: any) {
+export function PointOfSale({ categoryPrefs, cashOpen, canSeeCosts, canAdjustPrice = true, canCheckout = true, checkoutMessage, products, cart, cartPrices = {}, setCartPrice, total, search, setSearch, add, setQty, checkout, receiptSettings = DEFAULT_RECEIPT_SETTINGS, onNotice, onCashShift, onFirstProduct, onOpenCash }: any) {
   const receipt = normalizeReceiptSettings(receiptSettings);
   const scanRef = useRef<HTMLInputElement>(null);
   const cartRef = useRef<HTMLElement>(null);
@@ -132,6 +132,7 @@ export function PointOfSale({ categoryPrefs, cashOpen, canSeeCosts, canAdjustPri
   };
   const complete = async () => {
     if (!cashOpen || !lines.length || inFlight.current || receiptOpen) return;
+    if (!canCheckout) { onNotice?.(checkoutMessage); return; }
     if (missingUnit) { onNotice?.("Identifica cada unidad antes de cobrar."); return; }
     if (cashMissing > 0) {
       document.getElementById('pos-cash-tendered')?.focus();
@@ -196,6 +197,7 @@ export function PointOfSale({ categoryPrefs, cashOpen, canSeeCosts, canAdjustPri
   return (
     <div className="pos-layout">
       <section className="pos-products">
+        {!canCheckout && <div className="pos-cash-required workflow-inline" role="status">{checkoutMessage}</div>}
         {!cashOpen && products.length > 0 && <div className="pos-cash-required workflow-inline"><span>La caja está cerrada. Abre un turno para cobrar.</span>{onOpenCash && <Button variant="outline" onClick={onOpenCash}>Abrir caja</Button>}</div>}
         <div className="pos-search-row">
           <label className="pos-search">
@@ -276,7 +278,7 @@ export function PointOfSale({ categoryPrefs, cashOpen, canSeeCosts, canAdjustPri
           </Button>
         </div>
         <div className="pos-cart-content" inert={busy}>
-          <ServiceOrderExit receiptSettings={receipt} onNotice={onNotice} onCashShift={onCashShift || (() => {})} />
+          {canCheckout && <ServiceOrderExit receiptSettings={receipt} onNotice={onNotice} onCashShift={onCashShift || (() => {})} />}
           <div className="pos-lines">
             {lines.length ? (
               lines.map((p: any) => (
@@ -383,7 +385,7 @@ export function PointOfSale({ categoryPrefs, cashOpen, canSeeCosts, canAdjustPri
         </div>
         <div className="pos-checkout-footer">
           <div className="pos-total"><span>Total</span><strong>{money.format(total)}</strong></div>
-          <Button className="pos-charge" disabled={busy || !cashOpen || !lines.length || invalidSplit || missingUnit || cashMissing > 0} onClick={() => void complete()}>
+          <Button className="pos-charge" disabled={busy || !canCheckout || !cashOpen || !lines.length || invalidSplit || missingUnit || cashMissing > 0} onClick={() => void complete()}>
             <ShoppingCart />
             {busy ? "Registrando…" : cashOpen ? `Cobrar ${money.format(total)}` : "Abre caja para cobrar"}
           </Button>

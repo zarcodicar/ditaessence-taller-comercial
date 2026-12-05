@@ -16,6 +16,7 @@ import { NotificationBell, NotificationsCenter, NotificationSettings, type Notif
 import { TechSidebar } from "./TechSidebar";
 import "./tech-sidebar.css";
 import { PwaInstallButton } from './PwaInstall';
+import { forgetConfirmedSale, pendingSalesFor, retainPendingSale, saleQueueKey, tracksSaleQueue, type PendingSale as OfflineSale, type PendingSaleLine } from './offline-sales';
 import { demoDocumentEmail, demoDocumentPhone, isTechDemoDocument, showTechDemoContactNotice, useTechDemoPrivacy } from './demo-privacy';
 import { TECH_DEMO_CONTACT_NOTICE, TECH_DEMO_STAMP } from './demo-catalog';
 import { maySeeCost, publicFinancialFields } from './financial-visibility';
@@ -25,9 +26,9 @@ import { ReturnsAdjustments } from './ReturnsAdjustments';
 import { DEFAULT_RECEIPT_SETTINGS, receiptSettings as normalizeReceiptSettings, type ReceiptSettings } from './receipt-settings';
 
 type Product = { id: number; name: string; sku: string; barcode?: string; price: number; cost?: number; valuationRef?: string; stock: number; min: number; category: string; image?: string; archivedAt?: string; usage?: "both" | "sale" | "repair" };
+type SaleSyncReply = { error?: string; businessState?: { synced: { clientId: string }[]; sales: { clientId: string }[]; products: Product[]; updatedAt?: string }; syncedSales?: { clientId: string }[]; cashShift?: unknown };
 type Permission = OperationPermission | typeof accessVersion | 'Aplicar descuentos en ventas' | 'Punto de venta' | 'Inventario' | 'Recibir mercancía' | 'Ajustar existencias' | 'Archivar productos' | 'Consultar movimientos de inventario' | 'Importar inventario' | 'Exportar inventario' | 'Editar costos y precios' | 'Editar productos' | 'Gestionar repuestos de inventario' | 'Caja y movimientos' | 'Ventas' | 'Anular ventas' | 'Órdenes de servicio' | 'Devoluciones y ajustes' | 'Registrar devoluciones' | 'Reportes' | 'Exportar reportes' | 'Ver costos y márgenes' | 'Ver indicadores financieros';
 type Repair = { id: string; customer: string; phone: string; device: string; problem: string; tech: string; status: 'Recibido' | 'Diagnóstico' | 'En reparación' | 'Listo'; total: number; deposit: number };
-type OfflineSale = { clientId: string; shiftId: number; offline: boolean; sale: any };
 
 const currency = new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP', maximumFractionDigits: 0 });
 const localDateKey = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
@@ -37,8 +38,9 @@ const categoryNames = (_products: Product[], saved: string[] = []) => Array.from
 const OFFLINE_SNAPSHOT = 'cellhouse-offline-snapshot-v2';
 const OFFLINE_SALES = 'cellhouse-offline-sales-v2';
 const PENDING_LOGOUT = 'cellhouse-offline-logout-v2';
-const sendLogout = () => fetch('/api/auth',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'logout'})});
-const saleQueueKey = (account: { id:number; businessId?:number }) => scopedStorageKey(OFFLINE_SALES) + ':' + (account.businessId || 1) + ':' + account.id;
+const connectionRequest = (path: string, options: RequestInit = {}) => fetch(path,{...options, cache:'no-store', signal:AbortSignal.timeout(7000)});
+const sendLogout = () => connectionRequest('/api/auth',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'logout'})});
+const sendSales = (sales: OfflineSale[]) => connectionRequest('/api/auth',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'sync-sales',sales})});
 
 function purgeLegacyStorage() {
   try {
@@ -46,7 +48,10 @@ function purgeLegacyStorage() {
     for (const key of keys.filter(key=>key.startsWith('cellhouse-offline-sales-v1:'))) {
       const suffix=key.slice('cellhouse-offline-sales-v1:'.length);
       const snapshot=localValue<any>('cellhouse-offline-snapshot-v1:'+suffix,null);
-      const entries=publicFinancialFields(localValue(key,[]),false,false);
+      let previous: unknown;
+      try { previous=JSON.parse(window.localStorage.getItem(key) || 'null'); } catch { continue; }
+      if (!Array.isArray(previous) || previous.some(entry=>typeof entry?.clientId!=='string')) continue;
+      const entries=publicFinancialFields(previous,false,false);
       if (entries.length) {
         const base=OFFLINE_SALES+':'+suffix;
         const target=snapshot?.account?.id ? base+':'+(snapshot.account.businessId || 1)+':'+snapshot.account.id : base+':sin-usuario';
@@ -80,8 +85,8 @@ function mergePendingSales(products: Product[], sales: any[], pending: OfflineSa
   let mergedProducts = products;
   const mergedSales = [...sales];
   for (const entry of pending) {
-    if (mergedSales.some(sale => sale.clientId === entry.clientId)) continue;
-    const quantities = new Map((entry.sale.items || []).map((item: any) => [String(item.id), Number(item.qty) || 0]));
+    if (!entry.offline || mergedSales.some(sale => sale.clientId === entry.clientId)) continue;
+    const quantities = new Map((entry.sale.items || []).map(item => [String(item.id), Number(item.qty) || 0]));
     mergedProducts = mergedProducts.map(product => quantities.has(String(product.id)) ? { ...product, stock: Math.max(0, product.stock - Number(quantities.get(String(product.id)) || 0)) } : product);
     mergedSales.unshift(entry.sale);
   }
@@ -126,6 +131,10 @@ export default function Home() {
   };
   const [online, setOnline] = useState(() => typeof navigator === 'undefined' || navigator.onLine);
   const [pendingSales, setPendingSales] = useState<OfflineSale[]>([]);
+  const [syncStatus, setSyncStatus] = useState<'idle' | 'running' | 'error'>('idle');
+  const checkoutSending = useRef(false);
+  const activeQueue = useRef('');
+  activeQueue.current = account ? saleQueueKey(account) : '';
   const syncingSales = useRef(false);
   const savingBusiness = useRef(false);
   const [settingsStatus,setSettingsStatus]=useState('');
@@ -138,18 +147,33 @@ export default function Home() {
   const nav = [{ label: 'Punto de venta', icon: <ShoppingBag /> }, { label: 'Caja y movimientos', icon: <ReceiptText /> }, { label: 'Ventas', icon: <ReceiptText /> }, { label: 'Inventario', icon: <Box /> }, { label: 'Órdenes de servicio', icon: <Wrench /> }, { label: 'Devoluciones y ajustes', icon: <Undo2 /> }, ...(activeRole === 'owner' ? [{ label: 'Pago de técnicos', icon: <CircleDollarSign /> }] : []), { label: 'Reportes', icon: <BarChart3 /> }, ...(activeRole === 'owner' ? [{ label: 'Notificaciones', icon: <Bell /> }] : [])];
   const workerPermissions: Permission[] = ['Punto de venta', 'Inventario', 'Caja y movimientos'];
   const currentWorkerPermissions: Permission[] = account?.permissions || workers[0]?.permissions || workerPermissions;
-  const visibleNav = activeRole === 'owner' ? nav : nav.filter((item) =>
+  const onlineSession = online && !account?.offlineOnly;
+  const availableNav = activeRole === 'owner' ? nav : nav.filter((item) =>
     currentWorkerPermissions.includes(item.label as Permission)
     || (item.label === 'Devoluciones y ajustes' && currentWorkerPermissions.includes('Registrar devoluciones'))
   );
+  const visibleNav = onlineSession ? availableNav : availableNav.filter(item=>item.label==='Punto de venta');
   const selectSection = (label: string) => { setNotificationSource(null); setNotificationPreferencesOpen(false); setOpenProductOnEntry(false); setSection(label); setMobileNavOpen(false); };
   useEffect(() => {
-    const connected = () => setOnline(true);
+    let live = true;
+    let checking = false;
+    const connected = async () => {
+      if (!navigator.onLine || checking) return;
+      checking = true;
+      try {
+        const response = await connectionRequest('/api/healthz');
+        if (live) setOnline(response.ok && navigator.onLine);
+      } catch { if (live) setOnline(false); }
+      finally { checking = false; }
+    };
     const disconnected = () => setOnline(false);
     window.addEventListener('online', connected);
     window.addEventListener('offline', disconnected);
-    return () => { window.removeEventListener('online', connected); window.removeEventListener('offline', disconnected); };
-  }, []);
+    const probe = window.setInterval(() => { if (!online && document.visibilityState==='visible') void connected(); },8000);
+    const onVisible = () => { if (!online && document.visibilityState==='visible') void connected(); };
+    document.addEventListener('visibilitychange',onVisible);
+    return () => { live=false; window.clearInterval(probe); window.removeEventListener('online', connected); window.removeEventListener('offline', disconnected); document.removeEventListener('visibilitychange',onVisible); };
+  }, [online]);
   useEffect(() => {
     purgeLegacyStorage();
     const cached = localValue<any>(scopedStorageKey(OFFLINE_SNAPSHOT), null);
@@ -157,8 +181,9 @@ export default function Home() {
     const demoRequested = params.get('demo') === '1';
     setIsDemo(demoRequested);
     const requestedBusinessCode = params.get('business')?.trim() || '';
+    let mayResume = true;
     const openSession: Promise<Response | undefined> = demoRequested
-      ? fetch('/api/auth', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'demo-login' }) })
+      ? connectionRequest('/api/auth', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'demo-login' }) })
       : Promise.resolve(undefined);
     const preflight = localValue(PENDING_LOGOUT,false) && !demoRequested ? sendLogout().then(response=>{
       if (!response.ok) throw new Error('Sesión pendiente de cerrar');
@@ -166,14 +191,16 @@ export default function Home() {
     }) : Promise.resolve();
     preflight.then(()=>openSession).then(response => {
       if (response && !response.ok) throw new Error('No fue posible abrir la demostración');
-      return fetch(`/api/auth${requestedBusinessCode ? `?business=${encodeURIComponent(requestedBusinessCode)}` : ''}`, { cache: 'no-store' });
+      return connectionRequest(`/api/auth${requestedBusinessCode ? `?business=${encodeURIComponent(requestedBusinessCode)}` : ''}`);
     }).then(async response => {
+      mayResume=response.status>=500;
       if (!response.ok) throw new Error('Sin conexión');
       return response.json() as Promise<{accessStatus?:string;user:any;workers?:any[];notificationCounts?:NotificationCounts;cashShift?:any;businessState?:any}>;
     }).then(data => {
       if (!data.user && data.accessStatus === 'suspended') setAccessError('Tu acceso está suspendido. Actualiza tu método de pago o comunícate con DitaEssence para reactivarlo.');
       else if (data.user) setAccessError('');
       if (!data.user) saveLocal(scopedStorageKey(OFFLINE_SNAPSHOT),null);
+      setOnline(true);
       setAccount(data.user);
       setWorkers(data.workers || []);
       setNotificationCounts(data.notificationCounts || {unread:0,critical:0,warning:0});
@@ -181,12 +208,14 @@ export default function Home() {
       if (data.businessState) {
         serverUpdatedAt.current = data.businessState.updatedAt || '';
         const loadedProducts = data.businessState.products || [];
-        if (demoRequested && data.user?.demo) localStorage.removeItem(saleQueueKey(data.user));
-        const pending = data.user ? localValue<OfflineSale[]>(saleQueueKey(data.user),[]) : [];
+        const pending = data.user ? pendingSalesFor(saleQueueKey(data.user)) : [];
+        if (demoRequested && data.user?.demo) {
+          pending.forEach(entry=>forgetConfirmedSale(saleQueueKey(data.user),entry.clientId));
+          pending.length=0;
+        }
         setPendingSales(pending);
-        const merged = mergePendingSales(loadedProducts, data.businessState.sales || [], pending);
-        setProducts(merged.products);
-        setSalesHistory(merged.sales);
+        setProducts(loadedProducts);
+        setSalesHistory(data.businessState.sales || []);
         setCategoryPrefs(categoryDirectory(data.businessState.categoryPreferences,[]));
         setCategories(categoryNames(loadedProducts, data.businessState.categories || []));
         setReceiptSettings(normalizeReceiptSettings(data.businessState.receiptSettings));
@@ -196,8 +225,8 @@ export default function Home() {
       setBusinessReady(Boolean(data.user));
       setAuthReady(true);
     }).catch(() => {
-      if (!localValue(PENDING_LOGOUT,false) && !navigator.onLine && cached?.account && Date.now() < Number(cached.validUntil)) {
-        const pending=localValue<OfflineSale[]>(saleQueueKey(cached.account),[]);
+      if (mayResume && (!demoRequested || cached?.account?.demo) && !localValue(PENDING_LOGOUT,false) && cached?.account && Date.now() < Number(cached.validUntil)) {
+        const pending=pendingSalesFor(saleQueueKey(cached.account));
         setPendingSales(pending);
         const merged = mergePendingSales(cached.products || [], [], pending);
         setAccount(cached.account);
@@ -212,7 +241,7 @@ export default function Home() {
         lastSavedState.current = businessStateSignature(cached.products || [], cached.sales || [], cached.categories || [], normalizeReceiptSettings(cached.receiptSettings));
         setActiveRole(cached.account.role === 'worker' ? 'worker' : 'owner');
         setBusinessReady(true);
-        setNotice('Modo sin conexión activo. Las ventas quedarán pendientes hasta recuperar internet.');
+        setNotice('Puedes consultar el catálogo preparado y organizar el carrito. Conéctate para confirmar el cobro.');
       }
       setOnline(false);
       setAuthReady(true);
@@ -230,7 +259,7 @@ export default function Home() {
     saveLocal(scopedStorageKey(OFFLINE_SNAPSHOT), { account:offlineAccount, validUntil:Date.now()+12*60*60*1000, cashShift:offlineShift, products:offlineProducts, categories, categoryPrefs, receiptSettings });
   }, [account, businessReady, cashShift, categories, categoryPrefs, online, pendingSales.length, products, receiptSettings]);
   useEffect(() => {
-    if (!businessReady || !account || !online || pendingSales.length || syncingSales.current) return;
+    if (!businessReady || !account || !onlineSession || (pendingSales.length && syncStatus!=='error') || syncingSales.current) return;
     const snapshot = businessStateSignature(products, salesHistory, categories, receiptSettings);
     if (snapshot === lastSavedState.current) return;
     if (savingBusiness.current) { saveQueued.current = true; return; }
@@ -279,48 +308,67 @@ export default function Home() {
       }).finally(() => { savingBusiness.current = false; if (saveQueued.current) { saveQueued.current = false; setSaveCycle(value => value + 1); } });
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [products, salesHistory, categories, receiptSettings, businessReady, account, online, pendingSales.length, saveCycle]);
+  }, [products, salesHistory, categories, receiptSettings, businessReady, account, onlineSession, pendingSales.length, saveCycle, syncStatus]);
   useEffect(() => {
-    if (!businessReady || !account || !online || !pendingSales.length) return;
+    if (!account) return;
+    const key=saleQueueKey(account);
+    const syncQueue = (event: StorageEvent) => {
+      if (!event.key || tracksSaleQueue(event.key,key)) setPendingSales(pendingSalesFor(key));
+    };
+    window.addEventListener('storage',syncQueue);
+    return () => window.removeEventListener('storage',syncQueue);
+  }, [account]);
+  useEffect(() => {
+    if (!businessReady || !account || !onlineSession || !pendingSales.length) return;
+    const key=saleQueueKey(account);
     const sync = async () => {
-      if (syncingSales.current) return;
+      if (syncingSales.current || checkoutSending.current || activeQueue.current!==key) return;
       syncingSales.current = true;
+      setSyncStatus('running');
+      let confirmed=0;
+      let issue='';
+      let disconnected=false;
       try {
-        const queued = localValue<OfflineSale[]>(saleQueueKey(account), []);
-        if (!queued.length) { setPendingSales([]); return; }
-        const response = await fetch('/api/auth', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'sync-sales', sales: queued }) });
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.error || 'No fue posible sincronizar las ventas.');
-        const completed = new Set((data.businessState?.synced || []).map((item: any) => item.clientId));
-        // A sale may have been queued while this request was in flight. Always
-        // remove completed entries from the latest local queue so it cannot be lost.
-        const latestQueue = localValue<OfflineSale[]>(saleQueueKey(account), []);
-        const remaining = latestQueue.filter(entry => !completed.has(entry.clientId));
-        saveLocal(saleQueueKey(account), remaining);
-        setPendingSales(remaining);
-        serverUpdatedAt.current = data.businessState?.updatedAt || serverUpdatedAt.current;
-        setProducts(data.businessState?.products || []);
-        setSalesHistory(data.businessState?.sales || []);
-        setCategories(categoryNames(data.businessState?.products || [], data.businessState?.categories || []));
-        setReceiptSettings(normalizeReceiptSettings(data.businessState?.receiptSettings));
-        lastSavedState.current = businessStateSignature(data.businessState?.products || [], data.businessState?.sales || [], categoryNames(data.businessState?.products || [], data.businessState?.categories || []), normalizeReceiptSettings(data.businessState?.receiptSettings));
-        setCashShift(data.cashShift || null);
-        setNotice(`${completed.size} venta${completed.size === 1 ? '' : 's'} pendiente${completed.size === 1 ? '' : 's'} sincronizada${completed.size === 1 ? '' : 's'} correctamente.`);
-      } catch (error: any) {
-        setNotice(error.message || 'Las ventas siguen guardadas y se sincronizarán automáticamente.');
-      } finally { syncingSales.current = false; }
+        for (const entry of pendingSalesFor(key).slice(0,20)) {
+          if (activeQueue.current!==key) break;
+          const response=await sendSales([entry]);
+          if (response.status>=500) { disconnected=true; break; }
+          const data=await response.json() as SaleSyncReply;
+          if (!response.ok || !data.businessState?.synced?.some(sale=>sale.clientId===entry.clientId)) {
+            issue ||= data.error || 'El servidor no confirmó la referencia de la operación.';
+            if (response.status===401 || response.status===403) break;
+            continue;
+          }
+          forgetConfirmedSale(key,entry.clientId);
+          confirmed++;
+          if (activeQueue.current!==key) break;
+          applyBusinessState(data.businessState);
+          setCashShift(data.cashShift || null);
+        }
+      } catch { disconnected=true; }
+      finally {
+        syncingSales.current=false;
+        if (activeQueue.current===key) {
+          setPendingSales(pendingSalesFor(key));
+          setSyncStatus(issue || disconnected ? 'error' : 'idle');
+          if (disconnected) setOnline(false);
+          if (issue) setNotice(`${issue} Se conserva en este dispositivo. Consulta al responsable antes de cobrarla nuevamente.`);
+          else if (confirmed) setNotice(confirmed===1 ? 'Se confirmó una venta pendiente.' : `Se confirmaron ${confirmed} ventas pendientes.`);
+        }
+      }
     };
     void sync();
     const retry = window.setInterval(() => void sync(), 30000);
     return () => window.clearInterval(retry);
-  }, [account, businessReady, online, pendingSales.length]);
+  }, [account, businessReady, onlineSession, pendingSales.length]);
   useEffect(() => {
     if (!businessReady || !account || !online) return;
     const refresh = async () => {
       if (document.visibilityState !== 'visible' || syncingSales.current || savingBusiness.current) return;
       try {
         const requestedBusinessCode = new URLSearchParams(window.location.search).get('business')?.trim() || '';
-        const response = await fetch(`/api/auth${requestedBusinessCode ? `?business=${encodeURIComponent(requestedBusinessCode)}` : ''}`, { cache: 'no-store' });
+        const response = await connectionRequest(`/api/auth${requestedBusinessCode ? `?business=${encodeURIComponent(requestedBusinessCode)}` : ''}`);
+        if (response.status>=500) { setOnline(false); return; }
         if (!response.ok) return;
         const data = await response.json() as { user?: { id:number; businessId:number; role:'owner'|'worker'; permissions:string[] }; businessState?: any; accessStatus?: string; cashShift?: any; workers?: any[]; notificationCounts?: NotificationCounts };
         if (!data.user) {
@@ -329,6 +377,7 @@ export default function Home() {
             : 'Tu sesión finalizó. Inicia sesión nuevamente para continuar.');
           saveLocal(scopedStorageKey(OFFLINE_SNAPSHOT),null);
           setPendingSales([]);
+          setSyncStatus('idle');
           setBusinessReady(false);
           setAccount(null);
           setProducts([]);
@@ -350,7 +399,8 @@ export default function Home() {
           setSection('Punto de venta');
           setCart({});
           setCartPrices({});
-          setPendingSales(localValue(saleQueueKey(data.user),[]));
+          setPendingSales(pendingSalesFor(saleQueueKey(data.user)));
+          setSyncStatus('idle');
           saveLocal(scopedStorageKey(OFFLINE_SNAPSHOT),null);
         }
         if (!remoteUpdate) return;
@@ -372,11 +422,12 @@ export default function Home() {
         setCashShift(data.cashShift || null);
         setWorkers(data.workers || []);
         setNotificationCounts(data.notificationCounts || {unread:0,critical:0,warning:0});
-      } catch { /* El indicador de conexión y la cola se ocupan de la recuperación. */ }
+      } catch { setOnline(false); }
     };
     const onVisible = () => { if (document.visibilityState === 'visible') void refresh(); };
     const interval = window.setInterval(() => void refresh(), 10000);
     document.addEventListener('visibilitychange', onVisible);
+    void refresh();
     return () => { window.clearInterval(interval); document.removeEventListener('visibilitychange', onVisible); };
   }, [account, businessReady, online, pendingSales.length]);
   const cashOpen = Boolean(cashShift);
@@ -418,11 +469,13 @@ export default function Home() {
     setNotice('Venta anulada. Los ajustes quedaron registrados.');
   }
   const checkoutAttempt = useRef<{ key: string; id: string } | null>(null);
-  const addSale = async (payment = 'Efectivo', soldItems = lines.map((p) => ({ id: p.id, name: p.name, qty: cart[p.id], price: cartPrices[p.id] ?? p.price, originalPrice: p.price, discount: Math.max(0, p.price - (cartPrices[p.id] ?? p.price)), isGift: (cartPrices[p.id] ?? p.price) === 0, valuationRef: p.valuationRef })), paymentBreakdown: Record<string, number> = { [payment]: total }, cashExchange?: { cashTendered: number; change: number }) => {
-    if (!lines.length) return false;
+  const addSale = async (payment = 'Efectivo', soldItems: PendingSaleLine[] = lines.map((p) => ({ id: p.id, name: p.name, qty: cart[p.id], price: cartPrices[p.id] ?? p.price, originalPrice: p.price, discount: Math.max(0, p.price - (cartPrices[p.id] ?? p.price)), isGift: (cartPrices[p.id] ?? p.price) === 0, valuationRef: p.valuationRef })), paymentBreakdown: Record<string, number> = { [payment]: total }, cashExchange?: { cashTendered: number; change: number }) => {
+    if (!lines.length || checkoutSending.current) return false;
     if (!cashOpen) { setNotice('La caja está cerrada. Abre caja antes de registrar cualquier venta.'); return false; }
-    const serializedSale = soldItems.some((item: any) => item.unitIdentifiers?.length);
-    if (serializedSale && (!online || pendingSales.length || syncingSales.current)) { setNotice('Conéctate y termina de sincronizar las ventas pendientes antes de vender unidades identificadas.'); return false; }
+    if (!onlineSession || !navigator.onLine) { setNotice('Conéctate con el servidor antes de recibir el pago. El carrito sigue disponible.'); return false; }
+    const queue=saleQueueKey(account);
+    if ((pendingSalesFor(queue).length && syncStatus!=='error') || syncingSales.current) { setNotice('Espera la confirmación del cobro pendiente antes de iniciar otro.'); return false; }
+    const serializedSale = soldItems.some(item => item.unitIdentifiers?.length);
     const saleMoment = new Date();
     const key = JSON.stringify([account?.id, cashShift.id, soldItems, paymentBreakdown, cashExchange]);
     if (checkoutAttempt.current?.key !== key) {
@@ -433,76 +486,76 @@ export default function Home() {
     const sale = { clientId, actorUserId:Number(account.id), number: `V-${String(lastNumber + 1).padStart(5, '0')}`, createdAt: saleMoment.toISOString(), date: localDateKey(saleMoment), payment, paymentBreakdown, total, items: soldItems, actorName: account.name, ...cashExchange };
     const cashReceived = Number(paymentBreakdown.Efectivo || 0);
     const entry: OfflineSale = { clientId, shiftId: Number(cashShift.id), offline: false, sale };
-    // When another synchronization is active, append this sale to the durable
-    // queue and let the single queue worker preserve server response ordering.
-    if (online && pendingSales.length === 0 && !syncingSales.current) {
-      try {
-        const response = await fetch('/api/auth', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'sync-sales', sales: [entry] }) });
-        const data = await response.json();
-        if (!response.ok) {
-          if (response.status < 500) { setNotice(data.error || 'No fue posible registrar la venta.'); return false; }
-          throw new Error(data.error || 'Servidor temporalmente no disponible.');
-        }
-        setProducts(data.businessState?.products || []);
-        serverUpdatedAt.current = data.businessState?.updatedAt || serverUpdatedAt.current;
-        setSalesHistory(data.businessState?.sales || []);
-        setCategories(categoryNames(data.businessState?.products || [], data.businessState?.categories || []));
-        setReceiptSettings(normalizeReceiptSettings(data.businessState?.receiptSettings));
-        lastSavedState.current = businessStateSignature(data.businessState?.products || [], data.businessState?.sales || [], categoryNames(data.businessState?.products || [], data.businessState?.categories || []), normalizeReceiptSettings(data.businessState?.receiptSettings));
-        setCashShift(data.cashShift ?? null);
-        if (cashReceived > 0) setCash((value) => value + cashReceived);
-        checkoutAttempt.current = null;
-        setCart({});
-        setCartPrices({});
-        setNotice(`Venta registrada por ${currency.format(total)}. Inventario y caja actualizados.`);
-        return data.syncedSales?.find((item: any) => item.clientId === clientId) || data.businessState?.sales?.find((item: any) => item.clientId === clientId) || sale;
-      } catch { /* Se conserva localmente justo debajo. */ }
-    }
-    if (serializedSale) { setNotice('No se pudo confirmar la unidad. Reintenta con la conexión activa.'); return false; }
-    const pendingEntry:OfflineSale = { ...entry, sale:publicFinancialFields(entry.sale,false,false), offline: true };
-    const nextPending = [...localValue<OfflineSale[]>(saleQueueKey(account), []), pendingEntry];
     try {
-      window.localStorage.setItem(saleQueueKey(account), JSON.stringify(nextPending));
+      // Se conserva la referencia antes de enviar el cobro. Para unidades identificadas
+      // la recuperación consulta la confirmación previa sin guardar IMEI en el navegador.
+      const recoverable = serializedSale ? { clientId, actorUserId:Number(account.id), createdAt:sale.createdAt } : publicFinancialFields(sale,false,false);
+      retainPendingSale(queue,{...entry,sale:recoverable});
     } catch {
-      setNotice('No pudimos guardar la venta en este dispositivo. Conservamos el carrito para que reintentes al recuperar la conexión.');
+      setNotice('El navegador no permite conservar la referencia del cobro. El carrito sigue disponible.');
       return false;
     }
-    checkoutAttempt.current = null;
-    setPendingSales(nextPending);
-    setProducts((old) => old.map((product) => {
-      const item = soldItems.find((line: any) => String(line.id) === String(product.id));
-      return item ? { ...product, stock: Math.max(0, product.stock - Number(item.qty || 0)) } : product;
-    }));
-    setSalesHistory((old) => [sale, ...old]);
-    if (cashReceived > 0) {
-      setCash((value) => value + cashReceived);
-      setCashShift((old: any) => old && old.cash_sales !== undefined ? { ...old, cash_sales: Number(old.cash_sales || 0) + cashReceived } : old);
+    checkoutSending.current=true;
+    try {
+      const response=await sendSales([entry]);
+      if (response.status>=500) throw Error('Servidor no disponible.');
+      const data=await response.json() as SaleSyncReply;
+      if (!response.ok) {
+        forgetConfirmedSale(queue,clientId);
+        if (activeQueue.current===queue) setNotice(data.error || 'No fue posible registrar la venta.');
+        return false;
+      }
+      if (!data.businessState?.synced?.some(item=>item.clientId===clientId)) throw Error('El cobro aún no tiene confirmación.');
+      forgetConfirmedSale(queue,clientId);
+      if (activeQueue.current!==queue) return false;
+      applyBusinessState(data.businessState);
+      setCashShift(data.cashShift ?? null);
+      if (cashReceived > 0) setCash((value) => value + cashReceived);
+      checkoutAttempt.current = null;
+      setCart({});
+      setCartPrices({});
+      setNotice(`Venta registrada por ${currency.format(total)}. Inventario y caja actualizados.`);
+      return data.syncedSales?.find(item => item.clientId === clientId) || data.businessState?.sales?.find(item=>item.clientId===clientId) || sale;
+    } catch {
+      if (activeQueue.current===queue) {
+        setOnline(false);
+        setSyncStatus('error');
+        setCart({});
+        setCartPrices({});
+        checkoutAttempt.current=null;
+        setNotice('No llegó la confirmación del cobro. Se conserva la referencia para comprobarla al recuperar la conexión. Evita repetir este pago.');
+      }
+      return false;
+    } finally {
+      checkoutSending.current=false;
+      if (activeQueue.current===queue) setPendingSales(pendingSalesFor(queue));
     }
-    setCart({});
-    setCartPrices({});
-    setNotice(`Venta guardada sin conexión por ${currency.format(total)}. Se sincronizará automáticamente.`);
-    return sale;
   };
   const addRepair = () => { if (!repairForm.customer || !repairForm.device || !repairForm.problem) return; setRepairs((old) => [{ id: `R-${1050 + old.length}`, customer: repairForm.customer, phone: repairForm.phone || 'Sin teléfono', device: repairForm.device, problem: repairForm.problem, tech: 'Por asignar', status: 'Recibido', total: 0, deposit: Number(repairForm.deposit) || 0 }, ...old]); setCash((v) => v + (Number(repairForm.deposit) || 0)); setShowRepair(false); setRepairForm({ customer: '', phone: '', device: '', problem: '', deposit: '' }); setNotice('Orden de reparación creada y anticipo registrado.'); };
   const changeRepair = (id: string) => setRepairs((old) => old.map((r) => r.id === id ? { ...r, status: r.status === 'Recibido' ? 'Diagnóstico' : r.status === 'Diagnóstico' ? 'En reparación' : r.status === 'En reparación' ? 'Listo' : 'Listo' } : r));
 
   if (!authReady) return isDemo ? <main className="auth-shell demo-boot" aria-label="Abriendo demostración" /> : <main className="auth-shell"><div className="auth-card"><img className="auth-brand" src="/ditapos-logo-oficial.png" alt="DitaPOS" /><b>DitaPOS Tech</b><p>Preparando acceso seguro…</p></div></main>;
-  if (!account) return <Login initialError={accessError} onLogin={(user, activeShift, sessionData) => { const loadedProducts = sessionData?.businessState?.products || []; const loadedSales = sessionData?.businessState?.sales || []; const loadedCategories = categoryNames(loadedProducts, sessionData?.businessState?.categories || []); const loadedSettings = normalizeReceiptSettings(sessionData?.businessState?.receiptSettings); serverUpdatedAt.current = sessionData?.businessState?.updatedAt || ''; lastSavedState.current = businessStateSignature(loadedProducts, loadedSales, loadedCategories, loadedSettings); setAccessError(''); saveLocal(PENDING_LOGOUT,false); setPendingSales(localValue(saleQueueKey(user),[])); setAccount(user); setActiveRole(user.role === 'worker' ? 'worker' : 'owner'); setCashShift(activeShift || null); setWorkers(sessionData?.workers || []); setNotificationCounts({unread:0,critical:0,warning:0}); setProducts(loadedProducts); setSalesHistory(loadedSales); setCategories(loadedCategories); setCategoryPrefs(categoryDirectory(sessionData?.businessState?.categoryPreferences,[])); setReceiptSettings(loadedSettings); setBusinessReady(true); }} />;
+  if (!account) return <Login online={online} initialError={accessError} onLogin={(user, activeShift, sessionData) => { const loadedProducts = sessionData?.businessState?.products || []; const loadedSales = sessionData?.businessState?.sales || []; const loadedCategories = categoryNames(loadedProducts, sessionData?.businessState?.categories || []); const loadedSettings = normalizeReceiptSettings(sessionData?.businessState?.receiptSettings); serverUpdatedAt.current = sessionData?.businessState?.updatedAt || ''; lastSavedState.current = businessStateSignature(loadedProducts, loadedSales, loadedCategories, loadedSettings); setAccessError(''); saveLocal(PENDING_LOGOUT,false); setPendingSales(pendingSalesFor(saleQueueKey(user))); setAccount(user); setActiveRole(user.role === 'worker' ? 'worker' : 'owner'); setCashShift(activeShift || null); setWorkers(sessionData?.workers || []); setNotificationCounts({unread:0,critical:0,warning:0}); setProducts(loadedProducts); setSalesHistory(loadedSales); setCategories(loadedCategories); setCategoryPrefs(categoryDirectory(sessionData?.businessState?.categoryPreferences,[])); setReceiptSettings(loadedSettings); setBusinessReady(true); }} />;
+  const workspaceSection=onlineSession ? section : 'Punto de venta';
+  const connectionLabel=!onlineSession ? 'Sin conexión' : syncStatus==='running' ? 'Sincronizando' : pendingSales.length && syncStatus==='error' ? 'Error de sincronización' : pendingSales.length ? 'Operaciones pendientes' : 'En línea';
+  const unconfirmedCheckout=Boolean(pendingSales.length && syncStatus!=='error');
+  const shiftPendingCount=pendingSales.filter(sale=>Number(sale.shiftId)===Number(cashShift?.id)).length;
   const logout = async () => { saveLocal(PENDING_LOGOUT,true); try { if ((await sendLogout()).ok) saveLocal(PENDING_LOGOUT,false); } catch { /* Se cierra en el servidor al volver a conectarse. */ } window.localStorage.removeItem(scopedStorageKey(OFFLINE_SNAPSHOT)); setPendingSales([]); setBusinessReady(false); setAccount(null); setProducts([]); setCategories([]); setCategoryPrefs({showQuick:true,categories:[]}); setReceiptSettings(DEFAULT_RECEIPT_SETTINGS); setSalesHistory([]); setCart({}); setCartPrices({}); };
   return <main className="app-shell min-h-screen bg-[#f5f7fa] text-slate-950">
-    <TechSidebar items={visibleNav} current={section} businessName={receiptSettings.businessName || 'Mi negocio'} owner={activeRole==='owner'} onSelect={selectSection} collapsed={sidebarCollapsed} onToggle={()=>{
+    <TechSidebar items={visibleNav} current={workspaceSection} businessName={receiptSettings.businessName || 'Mi negocio'} owner={onlineSession && activeRole==='owner'} onSelect={selectSection} collapsed={sidebarCollapsed} onToggle={()=>{
       const next = !sidebarCollapsed;
       setSidebarCollapsed(next);
       saveLocal(sidebarKey,next);
     }}/>
     {mobileNavOpen && <>
       <button className="mobile-nav-backdrop" aria-label="Cerrar navegación" onClick={closeMobileNav} />
-      <TechSidebar mobile items={visibleNav} current={section} businessName={receiptSettings.businessName || 'Mi negocio'} owner={activeRole==='owner'} onSelect={label=>{selectSection(label);closeMobileNav();}} onClose={closeMobileNav} onLogout={()=>{setMobileNavOpen(false);void logout();}}/>
+      <TechSidebar mobile items={visibleNav} current={workspaceSection} businessName={receiptSettings.businessName || 'Mi negocio'} owner={onlineSession && activeRole==='owner'} onSelect={label=>{selectSection(label);closeMobileNav();}} onClose={closeMobileNav} onLogout={()=>{setMobileNavOpen(false);void logout();}}/>
     </>}
-    <section className={`app-main tech-workspace ${sidebarCollapsed?"tech-workspace-wide":""}`}><header className="app-header flex h-20 items-center justify-between border-b border-slate-200 bg-white px-5 sm:px-8"><div className="flex min-w-0 gap-3"><Button ref={menuTrigger} aria-label="Abrir menú" aria-expanded={mobileNavOpen} aria-controls={mobileNavOpen?"tech-mobile-navigation":undefined} variant="ghost" size="icon" className="mobile-menu-button lg:hidden" onClick={() => setMobileNavOpen(true)}><Menu /></Button><div className="min-w-0"><p className="header-date text-xs capitalize text-slate-500">{todayLabel}</p><h1 className="truncate text-lg font-bold">{section === 'Vender' ? 'Punto de venta' : section}</h1></div></div><div className="header-actions flex items-center gap-3 text-sm"><span className={`sync-status ${!online ? 'is-offline' : pendingSales.length ? 'is-pending' : 'is-online'}`}>{!online ? <WifiOff /> : <CloudUpload />}<b>{!online ? 'Sin conexión' : pendingSales.length ? 'Sincronizando' : 'En línea'}</b>{pendingSales.length > 0 && <small>{pendingSales.length}</small>}</span><span className={`cash-status ${cashOpen ? 'is-open' : ''}`}>Caja · {cashOpen ? 'Abierta' : 'Cerrada'}</span><PwaInstallButton />{activeRole === 'owner' && <div className="notification-wrap"><NotificationBell pending={notificationCounts.unread} onOpen={() => selectSection('Notificaciones')} /></div>}<span className="hidden text-slate-400 md:block">{account.name}</span><button onClick={logout} className="desktop-logout rounded-md border border-slate-700 px-2 py-1 text-xs text-slate-300 hover:text-white">Salir</button><div className="account-avatar grid size-9 place-items-center rounded-full bg-slate-900 font-bold text-slate-100">{account.name.slice(0, 2).toUpperCase()}</div></div></header>
+    <section className={`app-main tech-workspace ${sidebarCollapsed?"tech-workspace-wide":""}`}><header className="app-header flex h-20 items-center justify-between border-b border-slate-200 bg-white px-5 sm:px-8"><div className="flex min-w-0 gap-3"><Button ref={menuTrigger} aria-label="Abrir menú" aria-expanded={mobileNavOpen} aria-controls={mobileNavOpen?"tech-mobile-navigation":undefined} variant="ghost" size="icon" className="mobile-menu-button lg:hidden" onClick={() => setMobileNavOpen(true)}><Menu /></Button><div className="min-w-0"><p className="header-date text-xs capitalize text-slate-500">{todayLabel}</p><h1 className="truncate text-lg font-bold">{workspaceSection}</h1></div></div><div className="header-actions flex items-center gap-3 text-sm"><span role="status" aria-label={connectionLabel+(pendingSales.length ? ' · '+pendingSales.length+' pendientes' : '')} title={connectionLabel} className={`sync-status ${!onlineSession || syncStatus==='error' ? 'is-offline' : pendingSales.length ? 'is-pending' : 'is-online'}`}>{!onlineSession ? <WifiOff /> : <CloudUpload />}<b>{connectionLabel}</b>{pendingSales.length > 0 && <small>{pendingSales.length}</small>}</span><span className={`cash-status ${cashOpen ? 'is-open' : ''}`}>Caja · {cashOpen ? 'Abierta' : 'Cerrada'}</span><PwaInstallButton />{onlineSession && activeRole === 'owner' && <div className="notification-wrap"><NotificationBell pending={notificationCounts.unread} onOpen={() => selectSection('Notificaciones')} /></div>}<span className="hidden text-slate-400 md:block">{account.name}</span><button onClick={logout} className="desktop-logout rounded-md border border-slate-700 px-2 py-1 text-xs text-slate-300 hover:text-white">Salir</button><div className="account-avatar grid size-9 place-items-center rounded-full bg-slate-900 font-bold text-slate-100">{account.name.slice(0, 2).toUpperCase()}</div></div></header>
       <div className="app-content mx-auto max-w-[1600px] p-4 sm:p-6 xl:p-8">{notice && <div role="status" className="app-notice mb-5 flex items-center justify-between rounded-xl border border-lime-200 bg-lime-50 p-3 text-sm text-lime-800"><span><CheckCircle2 className="mr-2 inline size-4" />{notice}</span><button aria-label="Cerrar aviso" onClick={() => setNotice('')}><X className="size-4" /></button></div>}
-        {section === 'Punto de venta' && (activeRole==='owner' || currentWorkerPermissions.includes('Punto de venta')) && <PointOfSale categoryPrefs={categoryDirectory(categoryPrefs,[...categories,...products.map(product=>product.category)])} canAdjustPrice={!receiptSettings.restrictPriceEdits || activeRole==="owner" || currentWorkerPermissions.includes("Aplicar descuentos en ventas")} canSeeCosts={maySeeCost(account)} onFirstProduct={online && (activeRole==='owner' || (currentWorkerPermissions.includes('Inventario') && currentWorkerPermissions.includes('Editar productos') && currentWorkerPermissions.includes('Editar costos y precios'))) ? () => { selectSection('Inventario'); setOpenProductOnEntry(true); } : undefined} onOpenCash={online && allowsOperation(account,'Abrir caja') ? () => { selectSection('Caja y movimientos'); requestAnimationFrame(() => document.querySelector<HTMLInputElement>('.cash-open input')?.focus()); } : undefined} receiptSettings={receiptSettings} cashOpen={cashOpen} products={products.filter((product: Product & { archivedAt?: string }) => !product.archivedAt && product.usage !== "repair")} cart={cart} cartPrices={cartPrices} setCartPrice={(id: number, price: number) => setCartPrices(old => ({ ...old, [id]: Math.max(0, Math.round(price) || 0) }))} total={total} search={search} setSearch={setSearch} add={(id: number) => setQty(id, (cart[id] || 0) + 1)} setQty={setQty} checkout={addSale} onNotice={setNotice} onCashShift={setCashShift} />}
-        {section === 'Ventas' && <SalesHistory initialSale={notificationSource?.entity_id}
+        {pendingSales.length>0 && syncStatus==='error' && <p className="pos-cash-required workflow-inline" role="status">Hay operaciones pendientes en este equipo. Evita cobrar esos pagos nuevamente.</p>}
+        {workspaceSection === 'Punto de venta' && (activeRole==='owner' || currentWorkerPermissions.includes('Punto de venta')) && <PointOfSale canCheckout={onlineSession && !unconfirmedCheckout} checkoutMessage={unconfirmedCheckout ? 'Espera la confirmación de las operaciones pendientes antes de iniciar otro cobro.' : 'Puedes preparar el carrito. Conéctate con el servidor antes de recibir el pago.'} categoryPrefs={categoryDirectory(categoryPrefs,[...categories,...products.map(product=>product.category)])} canAdjustPrice={onlineSession && (!receiptSettings.restrictPriceEdits || activeRole==="owner" || currentWorkerPermissions.includes("Aplicar descuentos en ventas"))} canSeeCosts={onlineSession && maySeeCost(account)} onFirstProduct={onlineSession && (activeRole==='owner' || (currentWorkerPermissions.includes('Inventario') && currentWorkerPermissions.includes('Editar productos') && currentWorkerPermissions.includes('Editar costos y precios'))) ? () => { selectSection('Inventario'); setOpenProductOnEntry(true); } : undefined} onOpenCash={onlineSession && allowsOperation(account,'Abrir caja') ? () => { selectSection('Caja y movimientos'); requestAnimationFrame(() => document.querySelector<HTMLInputElement>('.cash-open input')?.focus()); } : undefined} receiptSettings={receiptSettings} cashOpen={cashOpen} products={products.filter((product: Product & { archivedAt?: string }) => !product.archivedAt && product.usage !== "repair")} cart={cart} cartPrices={cartPrices} setCartPrice={(id: number, price: number) => setCartPrices(old => ({ ...old, [id]: Math.max(0, Math.round(price) || 0) }))} total={total} search={search} setSearch={setSearch} add={(id: number) => setQty(id, (cart[id] || 0) + 1)} setQty={setQty} checkout={addSale} onNotice={setNotice} onCashShift={setCashShift} />}
+        {workspaceSection === 'Ventas' && <SalesHistory initialSale={notificationSource?.entity_id}
           sales={salesHistory}
           products={products}
           receiptSettings={receiptSettings}
@@ -510,7 +563,7 @@ export default function Home() {
           canVoid={online && !pendingSales.length && (activeRole === 'owner' || (currentWorkerPermissions.includes('Ventas') && currentWorkerPermissions.includes('Anular ventas')))}
           onVoid={voidSale}
         />}
-        {section === 'Inventario' && <Inventory initialProduct={notificationSource?.entity_type==="producto"?notificationSource.entity_id:undefined} canImport={online && (activeRole === "owner" || (currentWorkerPermissions.includes("Importar inventario") && currentWorkerPermissions.includes("Editar costos y precios")))} canExport={activeRole === "owner" || currentWorkerPermissions.includes("Exportar inventario")} canEditPrices={activeRole === "owner" || currentWorkerPermissions.includes("Editar costos y precios")} canSeeHistory={online && (activeRole === "owner" || currentWorkerPermissions.includes("Consultar movimientos de inventario"))} canAdjust={online && (activeRole === "owner" || currentWorkerPermissions.includes("Ajustar existencias"))} onInventoryChange={async (movement: any) => { const response = await fetch("/api/auth", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(movement) }); const result = await response.json() as any; if (!response.ok) throw new Error(result.error); applyBusinessState(result.businessState); }} canReceive={online && (activeRole === 'owner' || currentWorkerPermissions.includes('Recibir mercancía'))} onReceived={(state: any) => { applyBusinessState(state); setNotice('Recepción de mercancía registrada.'); }} openOnEntry={openProductOnEntry} products={products} categories={categories} onNotice={setNotice} canManage={online && (activeRole === 'owner' || currentWorkerPermissions.includes('Editar productos'))} canDelete={online && (activeRole === 'owner' || currentWorkerPermissions.includes('Archivar productos'))} canEditCategories={online && activeRole === 'owner'} canDeleteCategories={online && activeRole === 'owner'} canSeeCosts={maySeeCost(account)} canSeeFinancials={activeRole === 'owner' || currentWorkerPermissions.includes('Ver indicadores financieros')} manageCategories={async (input:any) => {
+        {workspaceSection === 'Inventario' && <Inventory initialProduct={notificationSource?.entity_type==="producto"?notificationSource.entity_id:undefined} canImport={online && (activeRole === "owner" || (currentWorkerPermissions.includes("Importar inventario") && currentWorkerPermissions.includes("Editar costos y precios")))} canExport={activeRole === "owner" || currentWorkerPermissions.includes("Exportar inventario")} canEditPrices={activeRole === "owner" || currentWorkerPermissions.includes("Editar costos y precios")} canSeeHistory={online && (activeRole === "owner" || currentWorkerPermissions.includes("Consultar movimientos de inventario"))} canAdjust={online && (activeRole === "owner" || currentWorkerPermissions.includes("Ajustar existencias"))} onInventoryChange={async (movement: any) => { const response = await fetch("/api/auth", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(movement) }); const result = await response.json() as any; if (!response.ok) throw new Error(result.error); applyBusinessState(result.businessState); }} canReceive={online && (activeRole === 'owner' || currentWorkerPermissions.includes('Recibir mercancía'))} onReceived={(state: any) => { applyBusinessState(state); setNotice('Recepción de mercancía registrada.'); }} openOnEntry={openProductOnEntry} products={products} categories={categories} onNotice={setNotice} canManage={online && (activeRole === 'owner' || currentWorkerPermissions.includes('Editar productos'))} canDelete={online && (activeRole === 'owner' || currentWorkerPermissions.includes('Archivar productos'))} canEditCategories={online && activeRole === 'owner'} canDeleteCategories={online && activeRole === 'owner'} canSeeCosts={maySeeCost(account)} canSeeFinancials={activeRole === 'owner' || currentWorkerPermissions.includes('Ver indicadores financieros')} manageCategories={async (input:any) => {
    const response=await fetch("/api/auth",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({...input,action:"manage-inventory-categories"})});
    const result=await response.json() as {error?:string;businessState?:any;categoryPreferences?:CategoryDirectory};if(!response.ok)throw Error(result.error);
    if(result.businessState)applyBusinessState(result.businessState);
@@ -522,17 +575,17 @@ export default function Home() {
           if (!response.ok || !result.businessState) throw new Error(result.error || "No fue posible guardar las unidades.");
           applyBusinessState(result.businessState);
         }} update={(product) => setProducts((old) => old.map((p) => p.id === product.id ? product : p))} remove={(id) => setProducts((old) => old.filter((p) => p.id !== id))} />}
-        {section === 'Órdenes de servicio' && <ServiceOrders initialSearch={notificationSource?.entity_id} canCreate={allowsOperation(account,"Crear órdenes de servicio")} canProcess={allowsOperation(account,"Procesar reparaciones")} canChangeStatus={allowsOperation(account,"Cambiar estado de órdenes")} canTakePayment={allowsOperation(account,"Registrar pagos de reparaciones")} key={saleQueueKey(account)} storageScope={saleQueueKey(account)} inventoryProducts={products} canManageStockParts={online && (activeRole === 'owner' || currentWorkerPermissions.includes('Gestionar repuestos de inventario'))} onInventoryChanged={applyBusinessState} receiptSettings={receiptSettings} onNotice={setNotice} onCashShift={setCashShift} isOwner={activeRole === 'owner'} />}
-        {section === 'Devoluciones y ajustes' && <ReturnsAdjustments initialReturnId={notificationSource?.entity_id} isOwner={activeRole === 'owner'} canRegister={activeRole === 'owner' || currentWorkerPermissions.includes('Registrar devoluciones')} receiptSettings={receiptSettings} onNotice={setNotice} onCashShift={setCashShift} onBusinessState={(state: any) => { if (state) applyBusinessState(state); }} />}
-        <div className={section === 'Caja y movimientos' ? '' : 'hidden'}><CashManagement notificationReference={notificationSource?.entity_id} notificationEntity={notificationSource?.entity_type} shift={cashShift} paper={receiptSettings.paper} canSeeFinancials={Boolean(cashShift && cashShift.opening_amount !== undefined)} canManageCash={activeRole === 'owner'} canOpen={allowsOperation(account,'Abrir caja')} canClose={allowsOperation(account,'Cerrar caja')} canRecordMovements={allowsOperation(account,'Registrar movimientos de caja')} onShiftChange={setCashShift} onNotice={setNotice} /></div>
-        {section === 'Reportes' && <ReportsDashboard />}
-        {section === 'Pago de técnicos' && activeRole === 'owner' && <EmployeePayroll initialSettlementId={notificationSource?.entity_id} onNotice={setNotice} onCashShift={setCashShift} receiptSettings={receiptSettings} />}
-        {section === 'Notificaciones' && activeRole === 'owner' && <NotificationsCenter counts={notificationCounts} onCounts={setNotificationCounts} onPreferences={()=>{selectSection('Configuración');setNotificationPreferencesOpen(true);}} onSource={item=>{
+        {workspaceSection === 'Órdenes de servicio' && <ServiceOrders initialSearch={notificationSource?.entity_id} canCreate={allowsOperation(account,"Crear órdenes de servicio")} canProcess={allowsOperation(account,"Procesar reparaciones")} canChangeStatus={allowsOperation(account,"Cambiar estado de órdenes")} canTakePayment={allowsOperation(account,"Registrar pagos de reparaciones")} key={saleQueueKey(account)} storageScope={saleQueueKey(account)} inventoryProducts={products} canManageStockParts={online && (activeRole === 'owner' || currentWorkerPermissions.includes('Gestionar repuestos de inventario'))} onInventoryChanged={applyBusinessState} receiptSettings={receiptSettings} onNotice={setNotice} onCashShift={setCashShift} isOwner={activeRole === 'owner'} />}
+        {workspaceSection === 'Devoluciones y ajustes' && <ReturnsAdjustments initialReturnId={notificationSource?.entity_id} isOwner={activeRole === 'owner'} canRegister={activeRole === 'owner' || currentWorkerPermissions.includes('Registrar devoluciones')} receiptSettings={receiptSettings} onNotice={setNotice} onCashShift={setCashShift} onBusinessState={(state: any) => { if (state) applyBusinessState(state); }} />}
+        {onlineSession && <div className={workspaceSection === 'Caja y movimientos' ? '' : 'hidden'}><CashManagement notificationReference={notificationSource?.entity_id} notificationEntity={notificationSource?.entity_type} shift={cashShift} paper={receiptSettings.paper} canSeeFinancials={Boolean(cashShift && cashShift.opening_amount !== undefined)} canManageCash={activeRole === 'owner'} canOpen={allowsOperation(account,'Abrir caja')} canClose={!shiftPendingCount && allowsOperation(account,'Cerrar caja')} canRecordMovements={allowsOperation(account,'Registrar movimientos de caja')} onShiftChange={setCashShift} onNotice={setNotice} /></div>}
+        {workspaceSection === 'Reportes' && <ReportsDashboard />}
+        {workspaceSection === 'Pago de técnicos' && activeRole === 'owner' && <EmployeePayroll initialSettlementId={notificationSource?.entity_id} onNotice={setNotice} onCashShift={setCashShift} receiptSettings={receiptSettings} />}
+        {workspaceSection === 'Notificaciones' && activeRole === 'owner' && <NotificationsCenter counts={notificationCounts} onCounts={setNotificationCounts} onPreferences={()=>{selectSection('Configuración');setNotificationPreferencesOpen(true);}} onSource={item=>{
           const destinations:Record<string,string> = {'venta':'Ventas','orden de servicio':'Órdenes de servicio','devolución de reparación':'Órdenes de servicio','devolución de mercancía':'Ventas','devolución':'Devoluciones y ajustes','producto':'Inventario','recepción':'Inventario','turno de caja':'Caja y movimientos','movimiento de caja':'Caja y movimientos','equipo':'Configuración','trabajador':'Configuración','cuenta':'Configuración','liquidación':'Pago de técnicos'};
           const destination=destinations[item.entity_type||''];
           if(destination){selectSection(destination);setNotificationSource(item);}
         }} />}
-        {section === 'Configuración' && activeRole === 'owner' && <Config4 initialSection={notificationPreferencesOpen?"Preferencias de notificaciones":["trabajador","equipo"].includes(notificationSource?.entity_type||"")?"Equipo y permisos":notificationSource?.entity_type==="cuenta"?"Mi cuenta":"Mi negocio"} settingsStatus={online ? settingsStatus : 'Sin conexión. Los cambios no se han confirmado.'} account={account} setAccount={setAccount} notice={setNotice} workers={workers} setWorkers={setWorkers} receiptSettings={receiptSettings} setReceiptSettings={setReceiptSettings} />}
+        {workspaceSection === 'Configuración' && activeRole === 'owner' && <Config4 initialSection={notificationPreferencesOpen?"Preferencias de notificaciones":["trabajador","equipo"].includes(notificationSource?.entity_type||"")?"Equipo y permisos":notificationSource?.entity_type==="cuenta"?"Mi cuenta":"Mi negocio"} settingsStatus={online ? settingsStatus : 'Sin conexión. Los cambios no se han confirmado.'} account={account} setAccount={setAccount} notice={setNotice} workers={workers} setWorkers={setWorkers} receiptSettings={receiptSettings} setReceiptSettings={setReceiptSettings} />}
       </div></section>
     {showRepair && <RepairModal form={repairForm} setForm={setRepairForm} close={() => setShowRepair(false)} save={addRepair} />}
   </main>;
@@ -553,10 +606,10 @@ function Inventory(props: any) {
 function Cash({ cash, move }: any) { const [amount, setAmount] = useState(''); return <div className="grid gap-6 lg:grid-cols-[1.1fr_.9fr]"><Panel title="Caja principal · turno abierto"><p className="text-sm text-slate-500">Efectivo esperado actualmente</p><p className="mt-2 text-4xl font-black">{currency.format(cash)}</p><div className="mt-6 grid grid-cols-2 gap-3"><div className="rounded-xl bg-slate-50 p-4"><p className="text-xs text-slate-500">Ventas efectivo</p><b>{currency.format(684000)}</b></div><div className="rounded-xl bg-slate-50 p-4"><p className="text-xs text-slate-500">Transferencias</p><b>{currency.format(240000)}</b></div></div></Panel><Panel title="Registrar movimiento"><input type="number" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="Monto en COP" className="mb-3 h-11 w-full rounded-xl border px-3" /><div className="flex gap-3"><Button className="flex-1 bg-lime-400 text-slate-950 hover:bg-lime-300" onClick={() => { move(Number(amount)); setAmount(''); }}>Ingreso</Button><Button className="flex-1" variant="outline" onClick={() => { move(-Number(amount)); setAmount(''); }}>Egreso</Button></div><p className="mt-5 border-t pt-4 text-sm text-slate-500">Movimientos recientes: compra de empaques −$18.000 · fondo de caja +$50.000</p></Panel></div> }
 function Reports({ products, repairs }: any) { return <><div className="mb-6"><h2 className="text-xl font-bold">Reportes</h2><p className="text-sm text-slate-500">Resumen operativo de la sucursal para este mes.</p></div><div className="grid gap-4 md:grid-cols-4"><Metric label="Ventas del mes" value="$ 18.640.000" note="+12,4% vs. mes anterior" icon={<TrendingUp />} /><Metric label="Ticket promedio" value="$ 69.800" note="267 ventas" icon={<ReceiptText />} /><Metric label="Utilidad estimada" value="$ 6.770.000" note="36,3% margen" icon={<CircleDollarSign />} /><Metric label="Reparaciones" value={String(repairs.length)} note="83% entregadas a tiempo" icon={<Wrench />} /></div><div className="mt-6 grid gap-6 lg:grid-cols-2"><Panel title="Productos con mayor rotación"><ol className="space-y-3">{products.slice(0, 5).map((p: Product, i: number) => <li key={p.id} className="flex justify-between border-b pb-2"><span>{i + 1}. {p.name}</span><b>{32 - i * 4} unidades</b></li>)}</ol></Panel><Panel title="Rendimiento de reparaciones"><div className="space-y-4"><Progress label="Entregadas a tiempo" value="83%" /><Progress label="Diagnóstico en menos de 24 h" value="76%" /><Progress label="Reparaciones con garantía" value="100%" /></div></Panel></div></> }
 function Config({ notice, workers, setWorkers }: any) { const [form, setForm] = useState({ name: '', username: '', password: '', permissions: ['Punto de venta', 'Inventario', 'Caja y movimientos'] as Permission[] }); const sectionPermissions: { value: Permission; label: string; text: string }[] = [{ value: 'Punto de venta', label: 'Punto de venta', text: 'Escanear y cobrar' }, { value: 'Inventario', label: 'Inventario', text: 'Agregar productos' }, { value: 'Caja y movimientos', label: 'Caja y movimientos', text: 'Abrir caja y registrar movimientos' }, { value: 'Ventas', label: 'Ventas', text: 'Consultar comprobantes' }, { value: 'Reportes', label: 'Reportes', text: 'Ver resultados y ganancias' }]; const privatePermissions: { value: Permission; label: string; text: string }[] = [{ value: 'Ver costos y márgenes', label: 'Ver costos y márgenes', text: 'Costo, margen y rentabilidad por producto' }, { value: 'Ver indicadores financieros', label: 'Ver indicadores financieros', text: 'Capital del inventario, efectivo esperado y balances' }]; const toggle = (value: Permission) => setForm((old) => ({ ...old, permissions: old.permissions.includes(value) ? old.permissions.filter((item) => item !== value) : [...old.permissions, value] })); const saveWorker = () => { if (!form.name.trim() || !form.username.trim() || !form.password) { notice('Completa nombre, usuario y contraseña para crear el trabajador.'); return; } if (workers.some((worker: any) => worker.username.toLowerCase() === form.username.trim().toLowerCase())) { notice('Ese usuario ya existe. Elige otro nombre de usuario.'); return; } setWorkers((old: any[]) => [...old, { id: Date.now(), name: form.name.trim(), username: form.username.trim(), permissions: form.permissions }]); setForm({ name: '', username: '', password: '', permissions: ['Punto de venta', 'Inventario', 'Caja y movimientos'] }); notice('Trabajador creado con los permisos seleccionados.'); }; const permissionList = (items: any[]) => <div className="permissions-list">{items.map((permission) => <label key={permission.value}><Switch checked={form.permissions.includes(permission.value)} onCheckedChange={() => toggle(permission.value)} /><span><b>{permission.label}</b><small>{permission.text}</small></span></label>)}</div>; return <section className="settings-view"><div className="settings-heading"><div><h2>Configuración del propietario</h2><p>Crea cuentas de trabajadores y decide tanto las secciones como la información sensible que puede ver cada una.</p></div><span><ShieldCheck /> Propietario</span></div><div className="settings-grid"><Panel title="Crear trabajador"><div className="settings-form"><Field label="Nombre del trabajador" value={form.name} onChange={(value: string) => setForm({ ...form, name: value })} placeholder="Ej. Valentina Pérez" /><Field label="Usuario" value={form.username} onChange={(value: string) => setForm({ ...form, username: value })} placeholder="Ej. valentina" /><Field label="Contraseña" value={form.password} onChange={(value: string) => setForm({ ...form, password: value })} placeholder="Crea una contraseña" type="password" /><div><b className="settings-label">Secciones permitidas</b><p className="settings-help">Define en qué módulos podrá trabajar.</p>{permissionList(sectionPermissions)}</div><div><b className="settings-label">Información confidencial</b><p className="settings-help">Por seguridad, estas opciones empiezan desactivadas.</p>{permissionList(privatePermissions)}</div><Button onClick={saveWorker} className="settings-save"><UsersRound />Crear trabajador</Button></div></Panel><Panel title="Protección del trabajador"><div className="privacy-card"><LockKeyhole /><div><b>Acceso limitado por defecto</b><p>Puede vender, agregar productos y abrir caja, pero no verá costos, márgenes, capital en inventario ni balances del negocio.</p></div></div><p className="settings-help">El propietario puede habilitar cada dato sensible mediante las casillas de la izquierda cuando realmente lo necesite.</p></Panel></div><Panel title="Usuarios creados"><div className="settings-users"><div className="settings-user owner"><div><b>Propietario</b><small>Cuenta administradora · acceso total</small></div><span>Propietario</span></div>{workers.length ? workers.map((worker: any) => <div className="settings-user" key={worker.id}><div><b>{worker.name}</b><small>@{worker.username} · {worker.permissions.length} permisos asignados</small></div><span>Trabajador</span></div>) : <p className="settings-empty"><LockKeyhole />Aún no hay trabajadores creados. Usa el formulario para agregar el primero.</p>}</div></Panel></section> }
-function Login({ onLogin, initialError = '' }: { onLogin: (user: any, cashShift?: any, sessionData?: any) => void; initialError?: string }) {
+function Login({ onLogin, initialError = '', online = true }: { online?: boolean; onLogin: (user: any, cashShift?: any, sessionData?: any) => void; initialError?: string }) {
   const [mode, setMode] = useState<'loading' | 'login' | 'setup'>('loading'); const [setupProtected, setSetupProtected] = useState(false); const [setupToken, setSetupToken] = useState(''); const [name, setName] = useState(''); const [username, setUsername] = useState(''); const [password, setPassword] = useState(''); const [error, setError] = useState(initialError); const [busy, setBusy] = useState(false); const [recovering, setRecovering] = useState(false); const [recoveryEmail, setRecoveryEmail] = useState(''); const [recoveryCode, setRecoveryCode] = useState(''); const [recoveryPassword, setRecoveryPassword] = useState(''); const [recoveryMessage, setRecoveryMessage] = useState('');
   useEffect(() => { setError(initialError); }, [initialError]);
-  useEffect(() => { const businessCode = typeof window === 'undefined' ? '' : new URLSearchParams(window.location.search).get('business')?.trim() || ''; fetch(`/api/auth${businessCode ? `?business=${encodeURIComponent(businessCode)}` : ''}`).then(r => r.json()).then(data => { setSetupProtected(Boolean(data.setupProtected)); setMode(data.initialized ? 'login' : 'setup'); if (data.accessStatus === 'suspended') setError('Tu acceso está suspendido. Actualiza tu método de pago o comunícate con DitaEssence para reactivarlo.'); }).catch(() => setError('No fue posible conectar con el acceso seguro.')); }, []);
+  useEffect(() => { if (!online) { setError('Conéctate con el servidor para iniciar sesión.'); return; } const businessCode = new URLSearchParams(window.location.search).get('business')?.trim() || ''; connectionRequest(`/api/auth${businessCode ? `?business=${encodeURIComponent(businessCode)}` : ''}`).then(r => r.json()).then(data => { setSetupProtected(Boolean(data.setupProtected)); setMode(data.initialized ? 'login' : 'setup'); if (data.accessStatus === 'suspended') setError('Tu acceso está suspendido. Actualiza tu método de pago o comunícate con DitaEssence para reactivarlo.'); }).catch(() => setError('No fue posible conectar con el acceso seguro.')); }, [online]);
   const submit = async (event: React.FormEvent) => { event.preventDefault(); setBusy(true); setError(''); try { const businessCode = typeof window === 'undefined' ? '' : new URLSearchParams(window.location.search).get('business')?.trim() || ''; const response = await fetch('/api/auth', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(mode === 'setup' ? { action: 'setup', setupToken, name, username, password } : { action: 'login', username, password, businessCode }) }); const data = await response.json(); if (!response.ok) throw new Error(data.error); const sessionResponse = await fetch(`/api/auth${businessCode ? `?business=${encodeURIComponent(businessCode)}` : ''}`); const sessionData = sessionResponse.ok ? await sessionResponse.json() : data; onLogin(sessionData.user || data.user, sessionData.cashShift || data.cashShift, sessionData); } catch (reason: any) { setError(reason.message || 'No se pudo iniciar sesión.'); } finally { setBusy(false); } };
   const businessCode = typeof window === 'undefined' ? '' : new URLSearchParams(window.location.search).get('business')?.trim() || '';
   const requestRecovery = async () => { if (showTechDemoContactNotice()) return; setBusy(true); setRecoveryMessage(''); try { const response = await fetch('/api/auth', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'request-recovery', businessCode, email: recoveryEmail }) }); const data = await response.json(); if (!response.ok) throw new Error(data.error); setRecoveryMessage(data.simulated ? TECH_DEMO_CONTACT_NOTICE : data.message); } catch (reason: any) { setRecoveryMessage(reason.message || 'No fue posible iniciar la recuperación.'); } finally { setBusy(false); } };
@@ -577,7 +630,7 @@ function Login({ onLogin, initialError = '' }: { onLogin: (user: any, cashShift?
         <div className="auth-card-heading"><span>Acceso seguro</span><h2>{mode === 'setup' ? 'Activa tu acceso' : 'Ingreso'}</h2></div>
         <p className="auth-intro">{mode === 'setup' ? 'Activa el negocio y crea la cuenta del propietario. Esta cuenta tendrá acceso total.' : 'Ingresa con tu usuario y contraseña para continuar.'}</p>
         {mode === 'setup' && <><Field label="Nombre del propietario" value={name} onChange={setName} placeholder="Ej. Diego González" autoComplete="off" />{setupProtected && <NoAutofillField purpose="setup-token" label="Código de activación" value={setupToken} onChange={setSetupToken} placeholder="Código entregado con el sistema" />}</>}
-        {mode === 'loading' ? <p className="auth-loading">Preparando acceso…</p> : <>
+        {mode === 'loading' ? <p className="auth-loading">{error || 'Preparando acceso…'}</p> : <>
           <NoAutofillField purpose="login-user" label="Usuario" value={username} onChange={setUsername} placeholder="Escribe tu usuario" />
           <NoAutofillField purpose="login-password" label="Contraseña" value={password} onChange={setPassword} placeholder="Escribe tu contraseña" type="password" />
           {error && <p className="auth-error">{error}</p>}

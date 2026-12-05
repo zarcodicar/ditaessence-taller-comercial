@@ -1,8 +1,17 @@
-const CACHE = 'dtc-stage-shell-v4';
+const CACHE = 'dtc-stage-shell-v5';
 const SHELL = ['/', '/manifest.webmanifest', '/ditapos-logo-oficial.png?v=2'];
 
 self.addEventListener('install', event => {
-  event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(SHELL)).then(() => self.skipWaiting()));
+  event.waitUntil((async () => {
+    const cache = await caches.open(CACHE);
+    await cache.addAll(SHELL);
+    const page = await cache.match('/');
+    const markup = await page.text();
+    // Prepare the shell's current bundles before replacing a functioning worker.
+    const assets = [...new Set(markup.match(/\/_next\/static\/[A-Za-z\d._\/-]+\.(?:css|js)/g) || [])];
+    await cache.addAll(assets);
+    await self.skipWaiting();
+  })());
 });
 
 self.addEventListener('activate', event => {
@@ -12,18 +21,25 @@ self.addEventListener('activate', event => {
 self.addEventListener('fetch', event => {
   const request = event.request;
   const url = new URL(request.url);
-  if (request.method !== 'GET' || url.origin !== self.location.origin || request.headers.has('RSC')) return;
-  if (request.mode === 'navigate') {
-    event.respondWith(fetch(request).catch(() => caches.match('/').then(shell => shell || Response.error())));
+  if (request.method !== 'GET' || url.origin !== self.location.origin || request.headers.has('RSC') || url.pathname.startsWith('/api/')) return;
+  if (request.mode === 'navigate' && url.pathname === '/') {
+    const readShell = () => caches.open(CACHE).then(cache=>cache.match('/')).then(shell=>shell || Response.error());
+    event.respondWith(fetch(request).then(response=>response.status>=500 ? readShell() : response).catch(readShell));
     return;
   }
   const staticFile = url.pathname.startsWith('/_next/static/') ||
     ['/manifest.webmanifest','/ditapos-logo-oficial.png'].includes(url.pathname);
   if (!staticFile) return;
-  event.respondWith(fetch(request).then(response => {
-    if (response.ok) void caches.open(CACHE).then(cache => cache.put(request, response.clone()));
-    return response;
-  }).catch(() => caches.match(request).then(asset => asset || Response.error())));
+  event.respondWith((async () => {
+    const cache=await caches.open(CACHE);
+    const cached=await cache.match(request);
+    if (cached && url.pathname.startsWith('/_next/static/')) return cached;
+    try {
+      const response=await fetch(request);
+      if (response.ok) await cache.put(request,response.clone());
+      return response.status>=500 && cached ? cached : response;
+    } catch { return cached || Response.error(); }
+  })());
 });
 
 self.addEventListener('message', event => {
