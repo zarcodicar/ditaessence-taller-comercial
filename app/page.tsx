@@ -15,6 +15,8 @@ import { NotificationBell, NotificationsCenter, NotificationSettings, type Notif
 import { TechSidebar } from "./TechSidebar";
 import "./tech-sidebar.css";
 import { PwaInstallButton } from './PwaInstall';
+import { demoDocumentEmail, demoDocumentPhone, isTechDemoDocument, showTechDemoContactNotice, useTechDemoPrivacy } from './demo-privacy';
+import { TECH_DEMO_CONTACT_NOTICE, TECH_DEMO_STAMP } from './demo-catalog';
 import { maySeeCost, publicFinancialFields } from './financial-visibility';
 import { ServiceOrders } from './ServiceOrders';
 import { EmployeePayroll } from './EmployeePayroll';
@@ -88,6 +90,7 @@ function mergePendingSales(products: Product[], sales: any[], pending: OfflineSa
 export default function Home() {
   const [isDemo, setIsDemo] = useState(false);
   const [account, setAccount] = useState<any>(null);
+  useTechDemoPrivacy(account?.demo ?? isDemo);
   const [authReady, setAuthReady] = useState(false);
   const [section, setSection] = useState('Punto de venta');
   const [openProductOnEntry, setOpenProductOnEntry] = useState(false);
@@ -176,6 +179,7 @@ export default function Home() {
       if (data.businessState) {
         serverUpdatedAt.current = data.businessState.updatedAt || '';
         const loadedProducts = data.businessState.products || [];
+        if (demoRequested && data.user?.demo) localStorage.removeItem(saleQueueKey(data.user));
         const pending = data.user ? localValue<OfflineSale[]>(saleQueueKey(data.user),[]) : [];
         setPendingSales(pending);
         const merged = mergePendingSales(loadedProducts, data.businessState.sales || [], pending);
@@ -217,7 +221,7 @@ export default function Home() {
       return;
     }
     const offlineProducts = products.map(product => ({ ...publicFinancialFields(product,false,false), image: '' }));
-    const offlineAccount = { id:account.id, businessId:account.businessId, name:account.name, role:'worker', offlineOnly:true, permissions:['Punto de venta'] };
+    const offlineAccount = { id:account.id, businessId:account.businessId, name:account.name, demo:account.demo, role:'worker', offlineOnly:true, permissions:['Punto de venta'] };
     const offlineShift = cashShift ? { id:cashShift.id, status:cashShift.status, opened_at:cashShift.opened_at } : null;
     saveLocal(scopedStorageKey(OFFLINE_SNAPSHOT), { account:offlineAccount, validUntil:Date.now()+12*60*60*1000, cashShift:offlineShift, products:offlineProducts, categories, receiptSettings });
   }, [account, businessReady, cashShift, categories, online, pendingSales.length, products, receiptSettings]);
@@ -545,7 +549,7 @@ function Login({ onLogin, initialError = '' }: { onLogin: (user: any, cashShift?
   useEffect(() => { const businessCode = typeof window === 'undefined' ? '' : new URLSearchParams(window.location.search).get('business')?.trim() || ''; fetch(`/api/auth${businessCode ? `?business=${encodeURIComponent(businessCode)}` : ''}`).then(r => r.json()).then(data => { setSetupProtected(Boolean(data.setupProtected)); setMode(data.initialized ? 'login' : 'setup'); if (data.accessStatus === 'suspended') setError('Tu acceso está suspendido. Actualiza tu método de pago o comunícate con DitaEssence para reactivarlo.'); }).catch(() => setError('No fue posible conectar con el acceso seguro.')); }, []);
   const submit = async (event: React.FormEvent) => { event.preventDefault(); setBusy(true); setError(''); try { const businessCode = typeof window === 'undefined' ? '' : new URLSearchParams(window.location.search).get('business')?.trim() || ''; const response = await fetch('/api/auth', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(mode === 'setup' ? { action: 'setup', setupToken, name, username, password } : { action: 'login', username, password, businessCode }) }); const data = await response.json(); if (!response.ok) throw new Error(data.error); const sessionResponse = await fetch(`/api/auth${businessCode ? `?business=${encodeURIComponent(businessCode)}` : ''}`); const sessionData = sessionResponse.ok ? await sessionResponse.json() : data; onLogin(sessionData.user || data.user, sessionData.cashShift || data.cashShift, sessionData); } catch (reason: any) { setError(reason.message || 'No se pudo iniciar sesión.'); } finally { setBusy(false); } };
   const businessCode = typeof window === 'undefined' ? '' : new URLSearchParams(window.location.search).get('business')?.trim() || '';
-  const requestRecovery = async () => { setBusy(true); setRecoveryMessage(''); try { const response = await fetch('/api/auth', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'request-recovery', businessCode, email: recoveryEmail }) }); const data = await response.json(); if (!response.ok) throw new Error(data.error); setRecoveryMessage(data.message); } catch (reason: any) { setRecoveryMessage(reason.message || 'No fue posible iniciar la recuperación.'); } finally { setBusy(false); } };
+  const requestRecovery = async () => { if (showTechDemoContactNotice()) return; setBusy(true); setRecoveryMessage(''); try { const response = await fetch('/api/auth', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'request-recovery', businessCode, email: recoveryEmail }) }); const data = await response.json(); if (!response.ok) throw new Error(data.error); setRecoveryMessage(data.simulated ? TECH_DEMO_CONTACT_NOTICE : data.message); } catch (reason: any) { setRecoveryMessage(reason.message || 'No fue posible iniciar la recuperación.'); } finally { setBusy(false); } };
   const confirmRecovery = async () => { setBusy(true); setRecoveryMessage(''); try { const response = await fetch('/api/auth', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'confirm-recovery', businessCode, code: recoveryCode, password: recoveryPassword }) }); const data = await response.json(); if (!response.ok) throw new Error(data.error); setUsername(data.username || ''); setPassword(''); setRecovering(false); setRecoveryMessage(''); setError('Contraseña actualizada. Ya puedes ingresar.'); } catch (reason: any) { setRecoveryMessage(reason.message || 'No fue posible cambiar la contraseña.'); } finally { setBusy(false); } };
   return <main className="auth-shell auth-shell-unified">
     <section className="auth-layout">
@@ -676,7 +680,7 @@ function ReceiptSettingsPanel({ value, onSave, notice, mode = "print" }: { mode?
   return <Panel title="Comprobante de venta"><div className="settings-receipt-layout"><div><div className="receipt-settings-grid">
       <Field label="Mensaje de agradecimiento" value={form.thankYou} onChange={thankYou=>setForm({...form,thankYou})}/>
       <label className="receipt-format-field">Formato de impresión<select value={form.paper} onChange={event => setForm({...form, paper: event.target.value as typeof form.paper})}><option value="58mm">Térmico · 58 mm</option><option value="80mm">Térmico · 80 mm</option><option value="A4">Papel A4</option></select></label>
-    </div><label className="receipt-settings-message">Garantía comercial de productos<textarea value={form.warranty} onChange={event=>setForm({...form,warranty:event.target.value})} rows={5}/></label></div><div><div ref={preview} className="receipt-settings-preview settings-paper" data-paper={form.paper}><small>COMPROBANTE DE PRUEBA</small>{form.logo && <img src={form.logo} alt="" style={{maxHeight:"3rem",maxWidth:"7rem"}}/>}<b>{form.businessName || DEFAULT_RECEIPT_SETTINGS.businessName}</b>{form.address && <span>{form.address}</span>}{form.phone && <span>Tel. {form.phone}</span>}{form.email && <span>{form.email}</span>}{form.taxId && <span>NIT {form.taxId}</span>}<hr/><span>Producto de ejemplo · 1 × $25.000</span><b>Total · $25.000</b><span>Pago de ejemplo · Efectivo</span><hr/><span>{form.thankYou}</span>{form.warranty && <span>{form.warranty}</span>}</div><Button variant="outline" className="settings-secondary" onClick={printSample}>Imprimir comprobante de prueba</Button><Button className="settings-save" onClick={save}><ReceiptText/>Guardar preferencias del comprobante</Button></div></div></Panel>;
+    </div><label className="receipt-settings-message">Garantía comercial de productos<textarea value={form.warranty} onChange={event=>setForm({...form,warranty:event.target.value})} rows={5}/></label></div><div><div ref={preview} className="receipt-settings-preview settings-paper" data-paper={form.paper}>{isTechDemoDocument() && <strong className="tech-demo-stamp">{TECH_DEMO_STAMP}</strong>}<small>COMPROBANTE DE PRUEBA</small>{form.logo && <img src={form.logo} alt="" style={{maxHeight:"3rem",maxWidth:"7rem"}}/>}<b>{form.businessName || DEFAULT_RECEIPT_SETTINGS.businessName}</b>{form.address && <span>{form.address}</span>}{form.phone && <span>Tel. {demoDocumentPhone(form.phone)}</span>}{form.email && <span>{demoDocumentEmail(form.email)}</span>}{form.taxId && <span>NIT {form.taxId}</span>}<hr/><span>Producto de ejemplo · 1 × $25.000</span><b>Total · $25.000</b><span>Pago de ejemplo · Efectivo</span><hr/><span>{form.thankYou}</span>{form.warranty && <span>{form.warranty}</span>}</div><Button variant="outline" className="settings-secondary" onClick={printSample}>Imprimir comprobante de prueba</Button><Button className="settings-save" onClick={save}><ReceiptText/>Guardar preferencias del comprobante</Button></div></div></Panel>;
 }
 
 const workerPermissionTemplates: Record<string,Permission[]> = {

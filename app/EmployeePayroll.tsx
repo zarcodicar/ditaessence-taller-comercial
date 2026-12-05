@@ -1,5 +1,6 @@
 'use client';
 
+import { demoDocumentPhone } from './demo-privacy';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ClipboardList, Eye, Percent, Plus, Printer, Search, Users, Wallet, X } from 'lucide-react';
 import { DayPicker } from 'react-day-picker';
@@ -751,7 +752,7 @@ export function EmployeePayroll({
             <header>
               <b>{receiptSettings.businessName}</b>
               <span>{receiptSettings.address}</span>
-              <span>{receiptSettings.phone}</span>
+              <span>{demoDocumentPhone(receiptSettings.phone)}</span>
               <h2>COMPROBANTE DE LIQUIDACIÓN #{receiptSettlement.id}</h2>
             </header>
             <div className="payroll-receipt-meta">

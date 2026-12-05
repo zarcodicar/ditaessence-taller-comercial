@@ -1,3 +1,4 @@
+import { TECH_DEMO_CODE, TECH_DEMO_EMAIL, techDemoProducts, techDemoCategories, demoPhone } from '../../demo-catalog';
 import { allowsOperation, missingPermissionParent, accessVersion } from '../../operation-permissions';
 import { createHash } from 'node:crypto';
 import { maySeeCost, publicFinancialFields } from '../../financial-visibility';
@@ -107,98 +108,94 @@ async function sendRecoveryEmail(to:string, username:string, businessCode:string
 }
 let schemaReady:Promise<void>|null=null;
 async function tables(){if(!schemaReady)schemaReady=initializeTables().catch(e=>{schemaReady=null;throw e});await schemaReady;}
-const demoProducts = [
-  { id: 101, name: 'Cable USB-C reforzado 1 m', sku: 'CAB-USBC-01', barcode: '7709001001011', price: 18000, cost: 8500, stock: 24, min: 5, category: 'Cables', image: '/demo-products/cable-usbc-reforzado.png' },
-  { id: 102, name: 'Cargador USB-C reforzado 25 W', sku: 'CAR-25W-01', barcode: '7709001001028', price: 49000, cost: 28000, stock: 12, min: 3, category: 'Cargadores', image: 'https://storage.googleapis.com/bpv/charger-usb-cable-type-c-white-isolated-background.exact1600w.jpg' },
-  { id: 103, name: 'Vidrio templado Samsung A54', sku: 'VID-A54-01', barcode: '7709001001035', price: 15000, cost: 4200, stock: 18, min: 4, category: 'Protección', image: '/demo-products/vidrio-templado-a54.png' },
-  { id: 104, name: 'Audífonos inalámbricos Bluetooth', sku: 'AUD-BT-01', barcode: '7709001001042', price: 78000, cost: 44000, stock: 8, min: 3, category: 'Audio', image: '/demo-products/audifonos-bluetooth.png' },
-  { id: 105, name: 'Funda antigolpes iPhone 13', sku: 'FUN-IP13-01', barcode: '7709001001059', price: 32000, cost: 14500, stock: 15, min: 4, category: 'Fundas', image: '/demo-products/funda-antigolpes-iphone-13.png' },
-  { id: 106, name: 'Mouse inalámbrico compacto', sku: 'MOU-WL-01', barcode: '7709001001066', price: 39000, cost: 21000, stock: 10, min: 3, category: 'Computadores', image: '/demo-products/mouse-inalambrico.png' },
-  { id: 107, name: 'Celular de demostración Dual SIM', barcode: 'DTCDEMOPHONE', sku: 'DTCDEMOPHONE', price: 450000, cost: 310000, stock: 1, min: 1, category: 'Celulares', serialized: 'imei', image: '' },
-  { id: 108, name: 'Conector USB-C de repuesto', barcode: 'DTCDEMOPART', sku: 'DTCDEMOPART', price: 12000, cost: 4500, stock: 0, min: 2, category: 'Repuestos', usage: 'repair', image: '' },
-];
 const demoSales = [
-  { clientId: 'demo-sale-001', number: 'V-00001', actorName: 'Sofía Herrera', cashTendered: 70000, change: 3000, createdAt: '2026-11-26T09:14:00.000Z', date: '2026-11-26', payment: 'Efectivo', paymentBreakdown: { Efectivo: 67000 }, total: 67000, items: [{ id: 101, name: 'Cable USB-C reforzado 1 m', qty: 1, price: 18000, originalPrice: 18000, cost: 8500 }, { id: 102, name: 'Cargador rápido 25 W USB-C', qty: 1, price: 49000, originalPrice: 49000, cost: 28000 }] },
-  { clientId: 'demo-sale-003', number: 'V-00003', actorName: 'Mateo Ruiz', createdAt: '2026-11-26T11:20:00.000Z', date: '2026-11-26', payment: 'Transferencia', paymentBreakdown: { Transferencia: 47000 }, total: 47000, items: [{ id: 103, name: 'Vidrio templado Samsung A54', qty: 1, price: 15000, originalPrice: 15000, cost: 4200 }, { id: 105, name: 'Funda antigolpes iPhone 13', qty: 1, price: 32000, originalPrice: 32000, cost: 14500 }] },
-  { clientId: 'demo-sale-004', number: 'V-00004', actorName: 'Sofía Herrera', createdAt: '2026-11-26T12:05:00.000Z', date: '2026-11-26', payment: 'Pago dividido', paymentBreakdown: { Efectivo: 20000, Tarjeta: 19000 }, total: 39000, items: [{ id: 106, name: 'Mouse inalámbrico compacto', qty: 1, price: 39000, originalPrice: 39000, cost: 21000 }] },
-  { clientId: 'demo-sale-005', number: 'V-00005', actorName: 'Mateo Ruiz', createdAt: '2026-11-26T12:30:00.000Z', date: '2026-11-26', payment: 'Tarjeta', paymentBreakdown: { Tarjeta: 16000 }, total: 16000,
+  { clientId: 'demo-sale-001', number: 'V-00001', actorName: 'Sofía de Ejemplo', cashTendered: 70000, change: 3000, createdAt: '2026-11-26T09:14:00.000Z', date: '2026-11-26', payment: 'Efectivo', paymentBreakdown: { Efectivo: 67000 }, total: 67000, items: [{ id: 101, name: 'Cable USB-C reforzado 1 m', qty: 1, price: 18000, originalPrice: 18000, cost: 8500 }, { id: 102, name: 'Cargador rápido 25 W USB-C', qty: 1, price: 49000, originalPrice: 49000, cost: 28000 }] },
+  { clientId: 'demo-sale-003', number: 'V-00003', actorName: 'Mateo de Ejemplo', createdAt: '2026-11-26T11:20:00.000Z', date: '2026-11-26', payment: 'Transferencia', paymentBreakdown: { Transferencia: 47000 }, total: 47000, items: [{ id: 103, name: 'Vidrio templado Samsung A54', qty: 1, price: 15000, originalPrice: 15000, cost: 4200 }, { id: 105, name: 'Funda antigolpes iPhone 13', qty: 1, price: 32000, originalPrice: 32000, cost: 14500 }] },
+  { clientId: 'demo-sale-004', number: 'V-00004', actorName: 'Sofía de Ejemplo', createdAt: '2026-11-26T12:05:00.000Z', date: '2026-11-26', payment: 'Pago dividido', paymentBreakdown: { Efectivo: 20000, Tarjeta: 19000 }, total: 39000, items: [{ id: 106, name: 'Mouse inalámbrico compacto', qty: 1, price: 39000, originalPrice: 39000, cost: 21000 }] },
+  { clientId: 'demo-sale-005', number: 'V-00005', actorName: 'Mateo de Ejemplo', createdAt: '2026-11-26T12:30:00.000Z', date: '2026-11-26', payment: 'Tarjeta', paymentBreakdown: { Tarjeta: 16000 }, total: 16000,
     items: [{ id: 101, name: 'Cable USB-C reforzado 1 m', qty: 1, price: 16000, originalPrice: 18000, discount: 2000, cost: 8500 }],
-    status: 'voided', voidedAt: '2026-11-26T12:36:00.000Z', voidedBy: 'Sofía Herrera', voidReason: 'Se corrigió una compra duplicada en el mostrador.',
+    status: 'voided', voidedAt: '2026-11-26T12:36:00.000Z', voidedBy: 'Sofía de Ejemplo', voidReason: 'Se corrigió una compra duplicada en el mostrador.',
     voidAdjustment: { amountsByMethod: { Tarjeta: 16000 }, previouslyReturned: 0, cashShiftId: null, cashStatus: 'not_applicable', missingItems: [] } },
 ];
-async function seedDemoData() {
-  const businessId = 1;
+async function seedDemoData(businessId: number, ownerId: number) {
   const salesDay = serviceDayOffset(-2);
-  const salesFixtures = demoSales.map((sale,index) => {
-    const date = index === 0 ? serviceDayOffset(-9) : salesDay;
-    return { ...sale,date,createdAt:date+sale.createdAt.slice(10),
+  const salesFixtures = demoSales.map(sale => {
+    const date = salesDay;
+    return { ...sale,date,createdAt:date+sale.createdAt.slice(10),items:sale.items.map(item=>({...item,name:techDemoProducts.find(product=>product.id===item.id)?.name || item.name})),
       ...(sale.voidedAt ? { voidedAt:date+sale.voidedAt.slice(10) } : {}) };
   });
   await env.DB.transaction(async db => {
     await db.prepare('SELECT pg_advisory_xact_lock(781236)').first();
+    if (!await db.prepare("SELECT id FROM pos_businesses WHERE id=? AND code=? AND plan='demo' FOR UPDATE").bind(businessId,TECH_DEMO_CODE).first()) throw new Error('Negocio de demostración no disponible.');
     // Cada apertura arranca desde la misma demostración. Durante la visita se
     // puede operar normalmente; el siguiente ingreso recupera este estado.
     for (const table of ['pos_inventory_category_archive','pos_inventory_suppliers','pos_inventory_imports','pos_inventory_units','pos_inventory_adjustments','pos_service_stock_movements','pos_inventory_receipts','pos_technician_settlement_compensations','pos_commission_config_events','pos_returns','pos_service_photos','pos_technician_settlement_items','pos_technician_settlements','pos_service_parts','pos_service_payments','pos_service_order_events','pos_service_orders','pos_service_technician_commissions','pos_service_settings','pos_employees','pos_employee_payroll','pos_cash_movements','pos_cash_shifts','pos_notifications','pos_synced_sales','pos_business_state','pos_sessions']) {
       await db.prepare(`DELETE FROM ${table} WHERE business_id=?`).bind(businessId).run();
     }
-    await db.prepare('INSERT INTO pos_business_state (id,business_id,products,sales,categories,receipt_settings,category_catalog_version,updated_at) VALUES (?,?,?,?,?,?,1,?) ON CONFLICT (id) DO NOTHING').bind(businessId,businessId,'[]','[]','[]',JSON.stringify({ ...DEFAULT_RECEIPT_SETTINGS, businessName: 'DitaPOS Tech · Demostración', phone: '300 555 0148', address: 'Bogotá, Colombia' }),now()).run();
-    const state = await db.prepare('SELECT products,sales FROM pos_business_state WHERE business_id=? FOR UPDATE').bind(businessId).first<any>();
-    const savedProducts = JSON.parse(state?.products || '[]');
-    if (!savedProducts.length) {
-      await db.prepare('UPDATE pos_business_state SET products=?,sales=?,categories=?,receipt_settings=?,category_catalog_version=1,updated_at=? WHERE business_id=?').bind(JSON.stringify(demoProducts),JSON.stringify(salesFixtures),JSON.stringify(['Audio','Cables','Cargadores','Celulares','Computadores','Fundas','Protección','Repuestos']),JSON.stringify({ ...DEFAULT_RECEIPT_SETTINGS, businessName: 'DitaPOS Tech · Demostración', phone: '300 555 0148', address: 'Bogotá, Colombia' }),now(),businessId).run();
-    } else {
-      // El catálogo de prueba se mantiene coherente con las fotografías
-      // correspondientes a cada producto mostrado al visitante.
-      const hydratedProducts = [
-        ...demoProducts.map(example => ({ ...(savedProducts.find((product: any) => Number(product.id) === example.id) || example), image: example.image, name: example.name })),
-        ...savedProducts.filter((product: any) => !demoProducts.some(example => example.id === Number(product.id))),
-      ];
-      const hydratedSales = JSON.parse(state?.sales || '[]').filter((sale: any) => sale.clientId !== 'demo-sale-002');
-      const categories = [...new Set(hydratedProducts.map((product: any) => String(product.category || '').trim()).filter(Boolean))].sort();
-      if (JSON.stringify(hydratedProducts) !== JSON.stringify(savedProducts) || hydratedSales.length !== JSON.parse(state?.sales || '[]').length) await db.prepare('UPDATE pos_business_state SET products=?,sales=?,categories=?,updated_at=? WHERE business_id=?').bind(JSON.stringify(hydratedProducts),JSON.stringify(hydratedSales),JSON.stringify(categories),now(),businessId).run();
+    await db.prepare('DELETE FROM pos_password_reset_tokens WHERE business_id=?').bind(businessId).run();
+    await db.prepare('DELETE FROM pos_users WHERE business_id=? AND id<>?').bind(businessId,ownerId).run();
+    await db.prepare("UPDATE pos_users SET name='Demostración',email=? WHERE business_id=? AND id=?").bind(TECH_DEMO_EMAIL,businessId,ownerId).run();
+    const catalog=techDemoProducts.map(product=>({ ...product }));
+    const consumption=[
+      { order:'OS-001', image:'t4-1', day:-3 },
+      { order:'OS-006', image:'t4-3', day:-1 },
+      { order:'OS-008', image:'t4-9', day:-1 },
+    ];
+    for (const fixture of consumption) {
+      const product=catalog.find(item=>item.image.endsWith('/'+fixture.image+'.jpg'))!;
+      product.stock--;
     }
+    const demoReceipt={ ...DEFAULT_RECEIPT_SETTINGS, businessName:'Taller de Demostración', phone:demoPhone(100),
+      address:'Local de demostración · Ciudad de Ejemplo', email:TECH_DEMO_EMAIL };
+    await db.prepare('INSERT INTO pos_business_state (id,business_id,products,sales,categories,receipt_settings,category_catalog_version,updated_at) VALUES (?,?,?,?,?,?,1,?)')
+      .bind(businessId,businessId,JSON.stringify(catalog),JSON.stringify(salesFixtures),JSON.stringify(techDemoCategories),JSON.stringify(demoReceipt),now()).run();
     const voidedDemo = salesFixtures.find(sale => sale.status === 'voided');
     if (voidedDemo?.voidedAt) {
-      const currentStock = demoProducts.find(product=>product.id===101)?.stock || 0;
+      const currentStock = techDemoProducts.find(product=>product.id===101)?.stock || 0;
       await db.prepare("INSERT INTO pos_inventory_adjustments (business_id,request_id,product_id,product_name,kind,before_stock,after_stock,reason,actor_name,created_at) VALUES (?,'void:V-00005:101','101','Cable USB-C reforzado 1 m','Anulación',?,?,'Venta de ejemplo anulada','Demostración',?)").bind(businessId,currentStock-1,currentStock,voidedDemo.voidedAt).run();
     }
     await db.prepare("INSERT INTO pos_inventory_units (business_id,product_id,identifier,secondary_identifier,unit_cost,supplier,received_at) VALUES (?,'107',?,?,?,'Proveedor ficticio DTC',?)").bind(businessId,'999000000000003','999000000000011',310000,now()).run();
     const shift = await db.prepare("SELECT id,opening_amount,cash_sales,card_sales,transfer_sales,sales_count,units_sold,cash_entries,cash_outs FROM pos_cash_shifts WHERE business_id=? AND status='open' LIMIT 1").bind(businessId).first<any>();
     if (!shift) {
-      await db.prepare("INSERT INTO pos_cash_shifts (business_id,status,opened_by_user_id,opened_by_name,opening_amount,cash_sales,card_sales,transfer_sales,sales_count,units_sold,cash_entries,cash_outs,opened_at) VALUES (?,'open',1,'Demostración',100000,87000,19000,47000,3,5,0,0,?)").bind(businessId,now()).run();
+      await db.prepare("INSERT INTO pos_cash_shifts (business_id,status,opened_by_user_id,opened_by_name,opening_amount,cash_sales,card_sales,transfer_sales,sales_count,units_sold,cash_entries,cash_outs,opened_at) VALUES (?,'open',?,'Demostración',100000,87000,19000,47000,3,5,0,0,?)").bind(businessId,ownerId,serviceDayOffset(-2)+'T08:50:00.000Z').run();
     } else if (Number(shift.sales_count || 0) === 0 && Number(shift.cash_sales || 0) === 0 && Number(shift.card_sales || 0) === 0 && Number(shift.transfer_sales || 0) === 0 && Number(shift.cash_entries || 0) === 0 && Number(shift.cash_outs || 0) === 0) {
       // Corrige el turno de la demostración creado antes de que las ventas
       // simuladas alimentaran la caja. Luego no se toca si un visitante vende.
       await db.prepare('UPDATE pos_cash_shifts SET opening_amount=100000,cash_sales=87000,card_sales=19000,transfer_sales=47000,sales_count=3,units_sold=5 WHERE id=?').bind(shift.id).run();
     }
     const examples = [
-      ['OS-001','Laura Gómez','300 555 0101','1020304050','Celular','Samsung','Galaxy A54','IMEI 351234567890123','Pantalla quebrada y marco con golpes','Pantalla quebrada y sin respuesta táctil','Cambio de módulo de pantalla','Reparado / listo para entregar',285000,85000,285000],
-      ['OS-002','Andrés Ruiz','300 555 0102','1010101010','Computador portátil','Lenovo','IdeaPad 3','Serial PF-4J22AB','No enciende, incluye cargador','No enciende después de una actualización','Diagnóstico de encendido','Esperando respuesta del cliente',0,0,0],
-      ['OS-003','Camila Torres','300 555 0103','1030303030','Tablet','Apple','iPad 9ª generación','Serial F9G7X22PQL','Pantalla con líneas verticales','Pantalla con líneas verticales y toque intermitente','Revisión de display','Recibido',0,0,0],
-      ['OS-004','Miguel Díaz','300 555 0104','1040404040','Consola','Sony','PlayStation 5','Serial PS5-883920','No lee discos','La consola no reconoce discos físicos','Limpieza y ajuste de lector','Entregado',160000,35000,160000],
+      ['OS-001','Laura de Ejemplo',demoPhone(101),'DEMO-DOC-001','Celular','Samsung','Galaxy A54','DEMO-A54-001','Pantalla quebrada y marco con golpes','Pantalla quebrada y sin respuesta táctil','Cambio de módulo de pantalla','Reparado / listo para entregar',285000,85000,285000],
+      ['OS-002','Andrés de Ejemplo',demoPhone(102),'DEMO-DOC-002','Computador portátil','Lenovo','IdeaPad 3','DEMO-PORT-002','No enciende, incluye cargador','No enciende después de una actualización','Diagnóstico de encendido','Esperando respuesta del cliente',115000,0,0],
+      ['OS-003','Camila de Ejemplo',demoPhone(103),'DEMO-DOC-003','Tablet','Apple','iPad 9ª generación','DEMO-TAB-003','Pantalla con líneas verticales','Pantalla con líneas verticales y toque intermitente','Reparación y diagnóstico de pantalla de tablet','Recibido',175000,0,0],
+      ['OS-004','Miguel de Ejemplo',demoPhone(104),'DEMO-DOC-004','Consola','Sony','PlayStation 5','DEMO-CON-004','No lee discos','La consola no reconoce discos físicos','Mantenimiento de consola y ajuste de lector','Entregado',160000,35000,160000],
+      ['OS-006','Natalia de Ejemplo',demoPhone(106),'DEMO-DOC-006','Celular','Genérico','Teléfono 6,5 pulgadas','DEMO-CEL-006','Carcasa en buen estado','Batería con poca autonomía','Sustitución de batería y prueba de carga','En reparación',148000,51000,0],
+      ['OS-007','Julián de Ejemplo',demoPhone(107),'DEMO-DOC-007','Computador portátil','Lenovo','ThinkBook 14','DEMO-PORT-007','Ventilador ruidoso','Temperatura elevada y ruido de ventilación','Mantenimiento de portátil y limpieza interna','En diagnóstico',95000,0,0],
+      ['OS-008','Daniela de Ejemplo',demoPhone(108),'DEMO-DOC-008','Computador portátil','HP','ProBook 450','DEMO-PORT-008','Sin golpes, incluye cargador','Arranque lento y disco mecánico desgastado','Instalación de SSD y migración del sistema','Reparado / listo para entregar',215000,87000,215000],
     ];
-    const orders = await db.prepare('SELECT COUNT(*) AS count FROM pos_service_orders WHERE business_id=?').bind(businessId).first<any>();
-    if (Number(orders?.count || 0) === 0) {
-      for (const item of examples) {
-        const createdAt = now();
-        const [orderNumber, customerName, customerPhone, customerDocument, deviceType, deviceBrand, deviceModel, deviceIdentifier, physicalCondition, reportedIssue, plannedService, status, estimatedTotal, partsCost, finalTotal] = item;
-        const created = await db.prepare("INSERT INTO pos_service_orders (business_id,order_number,customer_name,customer_phone,customer_document,device_type,device_brand,device_model,device_identifier,physical_condition,reported_issue,planned_service,status,estimated_total,parts_cost,final_total,created_by_user_id,created_by_name,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id").bind(businessId,String(orderNumber || ''),String(customerName || ''),String(customerPhone || ''),String(customerDocument || ''),String(deviceType || 'Otro'),String(deviceBrand || ''),String(deviceModel || ''),String(deviceIdentifier || ''),String(physicalCondition || ''),String(reportedIssue || ''),String(plannedService || ''),String(status || 'Recibido'),Number(estimatedTotal || 0),Number(partsCost || 0),Number(finalTotal || 0),1,'Demostración',createdAt,createdAt).run();
-      }
+    const orderIds = new Map<string, number>();
+    for (const [index,item] of examples.entries()) {
+      const createdAt = serviceDayOffset(index === 0 ? -5 : index >= 4 ? -2 : -3)+'T14:00:00.000Z';
+      const [number,name,phone,document,type,brand,model,identifier,condition,issue,service,status,estimated,cost,total]=item;
+      const promisedAt = [0, 4, 6].includes(index) ? serviceDayOffset(index === 0 ? -1 : index === 4 ? 0 : 1)+'T15:30' : null;
+      const inserted=await db.prepare("INSERT INTO pos_service_orders (business_id,order_number,customer_name,customer_phone,customer_document,device_type,device_brand,device_model,device_identifier,physical_condition,reported_issue,planned_service,status,estimated_total,parts_cost,final_total,created_by_user_id,created_by_name,created_at,updated_at,estimated_delivery_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id")
+        .bind(businessId,number,name,phone,document,type,brand,model,identifier,condition,issue,service,status,estimated,cost,total,ownerId,'Demostración',createdAt,createdAt,promisedAt).first<{id:number}>();
+      if (!inserted) throw new Error('No fue posible crear la orden de demostración.');
+      orderIds.set(String(number),inserted.id);
+      await db.prepare("INSERT INTO pos_service_order_events (business_id,order_id,event_type,to_status,note,actor_name,created_at) VALUES (?,?,'Creación','Recibido','Recepción ficticia del equipo','Demostración',?)")
+        .bind(businessId,inserted.id,createdAt).run();
+      if (status!=='Recibido') await db.prepare("INSERT INTO pos_service_order_events (business_id,order_id,event_type,from_status,to_status,note,actor_name,created_at) VALUES (?,?,'Cambio de estado','Recibido',?,'Seguimiento de demostración','Demostración',?)")
+        .bind(businessId,inserted.id,status,serviceDayOffset(index===0?-3:-1)+'T16:00:00.000Z').run();
     }
-    // Corrige únicamente la primera siembra publicada con columnas cruzadas.
-    // No toca órdenes que un visitante ya haya trabajado con estados válidos.
-    for (const item of examples) {
-      const orderNumber = String(item[0]), physicalCondition = String(item[8]), reportedIssue = String(item[9]), plannedService = String(item[10]), status = String(item[11]);
-      const estimatedTotal = Number(item[12]), partsCost = Number(item[13]), finalTotal = Number(item[14]);
-      await db.prepare("UPDATE pos_service_orders SET physical_condition=?,reported_issue=?,planned_service=?,status=?,estimated_total=?,parts_cost=?,final_total=?,updated_at=? WHERE business_id=? AND order_number=? AND status NOT IN ('Recibido','Esperando respuesta del cliente','Reparado / listo para entregar','Entregado','Sin reparación')").bind(physicalCondition,reportedIssue,plannedService,status,estimatedTotal,partsCost,finalTotal,now(),businessId,orderNumber).run();
+    for (const fixture of consumption) {
+      const product=catalog.find(item=>item.image.endsWith('/'+fixture.image+'.jpg'))!;
+      await db.prepare("INSERT INTO pos_service_stock_movements (business_id,order_id,product_id,product_name,quantity,before_stock,after_stock,unit_cost,reason,request_id,actor_id,actor_name,created_at) VALUES (?,?,?,?,1,?,?,?,'Consumo ficticio para la reparación',?,?,'Demostración',?)")
+        .bind(businessId,orderIds.get(fixture.order),String(product.id),product.name,product.stock+1,product.stock,product.cost,'demo:part:'+fixture.order,ownerId,serviceDayOffset(fixture.day)+'T15:00:00.000Z').run();
     }
-    await db.prepare("UPDATE pos_service_orders SET status='Esperando respuesta del cliente',planned_service='Diagnóstico de encendido',updated_at=? WHERE business_id=? AND order_number='OS-002' AND status='Recibido' AND planned_service='Esperando respuesta del cliente'").bind(now(),businessId).run();
-    await db.prepare("UPDATE pos_service_orders SET planned_service='Revisión de display',updated_at=? WHERE business_id=? AND order_number='OS-003' AND status='Recibido' AND planned_service='Recibido'").bind(now(),businessId).run();
     let demoStep = 'técnicos';
     try {
     const demoTechnicians = [
-      { name: 'Valentina Moreno', phone: '300 555 0191', document: '1032456789', commission: 35 },
-      { name: 'Samuel Ortiz', phone: '300 555 0192', document: '1019876543', commission: 30 },
+      { name: 'Valentina de Ejemplo', phone: demoPhone(191), document: 'DEMO-TEC-01', commission: 35 },
+      { name: 'Samuel de Ejemplo', phone: demoPhone(192), document: 'DEMO-TEC-02', commission: 30 },
     ];
     const technicians: Record<string, any> = {};
     for (const technician of demoTechnicians) {
@@ -215,44 +212,49 @@ async function seedDemoData() {
       demoStep = `comisión de ${technician.name}`;
       await db.prepare('INSERT INTO pos_service_technician_commissions (business_id,technician_id,commission_percent,updated_by_name,updated_at) VALUES (?,?,?,?,?) ON CONFLICT (technician_id) DO UPDATE SET commission_percent=EXCLUDED.commission_percent,updated_by_name=EXCLUDED.updated_by_name,updated_at=EXCLUDED.updated_at RETURNING technician_id').bind(businessId,technicianId,technician.commission,'Demostración',now()).first<any>();
     }
-    const valentina = technicians['Valentina Moreno'];
-    const samuel = technicians['Samuel Ortiz'];
+    const valentina = technicians['Valentina de Ejemplo'];
+    const deliveredAt = serviceDayOffset(-1)+'T16:40:00.000Z';
+    const settlementAt = serviceDayOffset(-1)+'T17:05:00.000Z';
+    const samuel = technicians['Samuel de Ejemplo'];
     if (valentina) {
       demoStep = 'comisión pendiente';
-      await db.prepare("UPDATE pos_service_orders SET technician_user_id=?,technician_name=?,commission_percent=35,commission_base=125000,commission_amount=43750,created_at='2026-11-24T14:00:00.000Z',commission_status='pending',commission_settled_at=COALESCE(commission_settled_at,?),repair_completed_at=COALESCE(repair_completed_at,?),updated_at=? WHERE business_id=? AND order_number='OS-001'").bind(valentina.id,valentina.name,'2026-11-25T15:40:00.000Z','2026-11-25T15:40:00.000Z',now(),businessId).run();
+      await db.prepare("UPDATE pos_service_orders SET technician_user_id=?,technician_name=? WHERE business_id=? AND order_number IN ('OS-003','OS-006','OS-008')").bind(valentina.id,valentina.name,businessId).run();
+      await db.prepare("UPDATE pos_service_orders SET repair_completed_at=?,commission_percent=35,commission_mode='net_parts',commission_base=128000,commission_amount=44800,commission_status='pending' WHERE business_id=? AND order_number='OS-008'").bind(serviceDayOffset(-1)+'T16:00:00.000Z',businessId).run();
+      await db.prepare("UPDATE pos_service_orders SET technician_user_id=?,technician_name=?,commission_percent=35,commission_base=200000,commission_amount=70000,commission_mode='net_parts',commission_status='pending',commission_settled_at=COALESCE(commission_settled_at,?),repair_completed_at=COALESCE(repair_completed_at,?),updated_at=? WHERE business_id=? AND order_number='OS-001'").bind(valentina.id,valentina.name,serviceDayOffset(-3)+'T15:40:00.000Z',serviceDayOffset(-3)+'T15:40:00.000Z',now(),businessId).run();
     }
     if (samuel) {
       demoStep = 'comisión pagada';
-      await db.prepare("UPDATE pos_service_orders SET technician_user_id=?,technician_name=?,commission_percent=30,commission_base=125000,commission_amount=37500,created_at='2026-11-23T14:00:00.000Z',commission_status='paid',commission_settled_at=COALESCE(commission_settled_at,?),commission_paid_at=COALESCE(commission_paid_at,?),commission_paid_by_name=COALESCE(NULLIF(commission_paid_by_name,''),'Administración'),repair_completed_at=COALESCE(repair_completed_at,?),delivered_at=COALESCE(delivered_at,?),updated_at=? WHERE business_id=? AND order_number='OS-004'").bind(samuel.id,samuel.name,'2026-11-24T16:20:00.000Z','2026-11-24T17:05:00.000Z','2026-11-24T15:30:00.000Z','2026-11-24T16:40:00.000Z',now(),businessId).run();
+      await db.prepare("UPDATE pos_service_orders SET technician_user_id=?,technician_name=? WHERE business_id=? AND order_number IN ('OS-002','OS-007')").bind(samuel.id,samuel.name,businessId).run();
+      await db.prepare("UPDATE pos_service_orders SET technician_user_id=?,technician_name=?,commission_percent=30,commission_base=125000,commission_amount=37500,commission_status='paid',commission_settled_at=COALESCE(commission_settled_at,?),commission_paid_at=COALESCE(commission_paid_at,?),commission_paid_by_name=COALESCE(NULLIF(commission_paid_by_name,''),'Administración'),repair_completed_at=COALESCE(repair_completed_at,?),delivered_at=COALESCE(delivered_at,?),updated_at=? WHERE business_id=? AND order_number='OS-004'").bind(samuel.id,samuel.name,serviceDayOffset(-1)+'T16:20:00.000Z',settlementAt,serviceDayOffset(-1)+'T15:30:00.000Z',deliveredAt,now(),businessId).run();
       demoStep = 'orden liquidada';
       const paidOrder = await db.prepare("SELECT id,order_number,final_total,parts_cost,commission_percent,commission_amount FROM pos_service_orders WHERE business_id=? AND order_number='OS-004'").bind(businessId).first<any>();
       demoStep = 'liquidación registrada';
       const settlement = await db.prepare('SELECT id FROM pos_technician_settlements WHERE business_id=? AND technician_id=? LIMIT 1').bind(businessId,samuel.id).first<any>();
       if (paidOrder && !settlement) {
-        const createdSettlement = await db.prepare("INSERT INTO pos_technician_settlements (business_id,technician_id,technician_name,total,note,created_at,created_by,paid_at,paid_by,payment_method,shift_id) VALUES (?,?,?,?,?,?,?,?,?,?,NULL) RETURNING id").bind(businessId,samuel.id,samuel.name,Number(paidOrder.commission_amount || 0),'Liquidación de reparación entregada · demostración','2026-11-24T17:05:00.000Z','Administración','2026-11-24T17:05:00.000Z','Administración','Transferencia').first<any>();
+        const createdSettlement = await db.prepare("INSERT INTO pos_technician_settlements (business_id,technician_id,technician_name,total,note,created_at,created_by,paid_at,paid_by,payment_method,shift_id) VALUES (?,?,?,?,?,?,?,?,?,?,NULL) RETURNING id").bind(businessId,samuel.id,samuel.name,Number(paidOrder.commission_amount || 0),'Liquidación de reparación entregada · demostración',settlementAt,'Administración',settlementAt,'Administración','Transferencia').first<any>();
         if (createdSettlement) await db.prepare('INSERT INTO pos_technician_settlement_items (business_id,settlement_id,order_id,order_number,final_total,parts_cost,commission_percent,commission_amount) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT (order_id) DO NOTHING').bind(businessId,createdSettlement.id,paidOrder.id,paidOrder.order_number,paidOrder.final_total,paidOrder.parts_cost,paidOrder.commission_percent,paidOrder.commission_amount).run();
       }
       const servicePayment = await db.prepare("SELECT id FROM pos_service_payments WHERE business_id=? AND order_id=? AND kind='Pago final' LIMIT 1").bind(businessId,paidOrder?.id || 0).first<any>();
       if (paidOrder && !servicePayment) {
         const paymentShift = await db.prepare("SELECT id FROM pos_cash_shifts WHERE business_id=? AND status='open' LIMIT 1").bind(businessId).first<any>();
-        await db.prepare("INSERT INTO pos_service_payments (business_id,order_id,shift_id,kind,payment_method,amount,actor_name,created_at) VALUES (?,?,?,?,?,?,?,?)").bind(businessId,paidOrder.id,paymentShift?.id || null,'Pago final','Transferencia',160000,'Demostración','2026-11-24T16:40:00.000Z').run();
+        await db.prepare("INSERT INTO pos_service_payments (business_id,order_id,shift_id,kind,payment_method,amount,actor_name,created_at) VALUES (?,?,?,?,?,?,?,?)").bind(businessId,paidOrder.id,paymentShift?.id || null,'Pago final','Transferencia',160000,'Demostración',deliveredAt).run();
         if (paymentShift) await db.prepare('UPDATE pos_cash_shifts SET repair_transfer_income=repair_transfer_income+160000 WHERE id=?').bind(paymentShift.id).run();
       }
     }
     if (valentina && !await db.prepare("SELECT id FROM pos_service_orders WHERE business_id=? AND order_number='OS-005'").bind(businessId).first()) {
       const at=now();
       const sample=await db.prepare(`INSERT INTO pos_service_orders (business_id,order_number,customer_name,customer_phone,device_type,device_brand,device_model,reported_issue,planned_service,status,estimated_total,final_total,parts_cost,created_by_user_id,created_by_name,created_at,updated_at,delivered_at,repair_completed_at,technician_user_id,technician_name,commission_percent,commission_base,commission_amount,commission_mode,commission_status,commission_settled_at)
-        VALUES (?,'OS-005','Cliente ficticio','300 555 0120','Celular','Motorola','Moto G54','Puerto de carga','Cambio de puerto','Entregado',100000,100000,10000,1,'Demostración',?,?,?,?,?,?,35,70000,24500,'net_parts','pending',?) RETURNING id`).bind(businessId,new Date(Date.parse(at)-36*3600000).toISOString(),at,at,new Date(Date.parse(at)-3*3600000).toISOString(),valentina.id,valentina.name,at).first<any>();
+        VALUES (?,'OS-005','Cliente de Ejemplo','0000000105','Celular','Motorola','Moto G54','Puerto de carga','Cambio de puerto','Entregado',100000,100000,10000,?,'Demostración',?,?,?,?,?,?,35,70000,24500,'net_parts','pending',?) RETURNING id`).bind(businessId,ownerId,new Date(Date.parse(at)-36*3600000).toISOString(),at,at,new Date(Date.parse(at)-3*3600000).toISOString(),valentina.id,valentina.name,at).first<any>();
       await db.prepare("INSERT INTO pos_service_payments (business_id,order_id,kind,payment_method,amount,actor_name,created_at) VALUES (?,?,'Saldo','Transferencia',100000,'Demostración',?)").bind(businessId,sample.id,at).run();
       await db.prepare("INSERT INTO pos_returns (business_id,return_type,source_type,source_id,source_number,amount,payment_method,reason,actor_name,created_at,commission_delta) VALUES (?,'service_refund','service_order',?,'OS-005',20000,'Transferencia','Ajuste ficticio de garantía','Demostración',?,-7000)").bind(businessId,String(sample.id),at).run();
     }
     const paidExample=await db.prepare("SELECT id,total FROM pos_technician_settlements WHERE business_id=? AND payment_method='Transferencia' AND created_by='Administración' ORDER BY id LIMIT 1").bind(businessId).first<any>();
-    if (paidExample) await db.prepare("INSERT INTO pos_technician_settlement_compensations (business_id,settlement_id,amount,payment_method,reason,actor_id,actor_name,created_at) VALUES (?,?,?,'Transferencia','Recuperación ficticia del pago',1,'Demostración',?) ON CONFLICT (business_id,settlement_id) DO NOTHING").bind(businessId,paidExample.id,paidExample.total,now()).run();
+    if (paidExample) await db.prepare("INSERT INTO pos_technician_settlement_compensations (business_id,settlement_id,amount,payment_method,reason,actor_id,actor_name,created_at) VALUES (?,?,?,'Transferencia','Recuperación ficticia del pago',?,'Demostración',?) ON CONFLICT (business_id,settlement_id) DO NOTHING").bind(businessId,paidExample.id,paidExample.total,ownerId,now()).run();
     demoStep = 'devolución';
     const returnItems = JSON.stringify([{ id: 105, name: 'Funda antigolpes iPhone 13', qty: 1, price: 32000 }]);
     const existingReturn = await db.prepare("SELECT id FROM pos_returns WHERE business_id=? AND source_type='sale' AND source_id IN ('demo-sale-002','demo-sale-003') LIMIT 1").bind(businessId).first<any>();
-    if (existingReturn) await db.prepare("UPDATE pos_returns SET source_id='demo-sale-003',source_number='V-00003',amount=32000,payment_method='Transferencia',reason='La funda no era compatible con el modelo del cliente.',restock=1,items=?,actor_name='Sofía Herrera' WHERE id=?").bind(returnItems,existingReturn.id).run();
-    else await db.prepare("INSERT INTO pos_returns (business_id,return_type,source_type,source_id,source_number,amount,payment_method,reason,restock,items,actor_name,shift_id,created_at) VALUES (?,'sale_return','sale','demo-sale-003','V-00003',32000,'Transferencia','La funda no era compatible con el modelo del cliente.',1,?,'Sofía Herrera',NULL,?)").bind(businessId,returnItems,salesDay+'T13:28:00.000Z').run();
+    if (existingReturn) await db.prepare("UPDATE pos_returns SET source_id='demo-sale-003',source_number='V-00003',amount=32000,payment_method='Transferencia',reason='La funda no era compatible con el modelo del cliente.',restock=1,items=?,actor_name='Sofía de Ejemplo' WHERE id=?").bind(returnItems,existingReturn.id).run();
+    else await db.prepare("INSERT INTO pos_returns (business_id,return_type,source_type,source_id,source_number,amount,payment_method,reason,restock,items,actor_name,shift_id,created_at) VALUES (?,'sale_return','sale','demo-sale-003','V-00003',32000,'Transferencia','La funda no era compatible con el modelo del cliente.',1,?,'Sofía de Ejemplo',NULL,?)").bind(businessId,returnItems,salesDay+'T13:28:00.000Z').run();
     const fixtureOrder = await db.prepare("SELECT id,order_number FROM pos_service_orders WHERE business_id=? AND order_number='OS-002'").bind(businessId).first<any>();
     if (fixtureOrder && !await db.prepare("SELECT id FROM pos_service_payments WHERE business_id=? AND order_id=? LIMIT 1").bind(businessId,fixtureOrder.id).first()) {
       for (const [method,amount] of [['Tarjeta',60000],['Transferencia',40000]]) {
@@ -397,8 +399,10 @@ async function initializeTables() {
 function cookie(request: Request) { return request.headers.get('cookie')?.split(';').map(item => item.trim()).find(item => item.startsWith(`${SESSION}=`))?.slice(SESSION.length + 1); }
 async function current(request: Request) {
   const id = cookie(request); if (!id) return null;
-  const row = await env.DB.prepare("SELECT u.id, u.name, u.username, u.role, u.permissions, s.business_id FROM pos_sessions s JOIN pos_users u ON u.id=s.user_id AND u.business_id=s.business_id JOIN pos_businesses b ON b.id=s.business_id AND b.status='active' WHERE s.id=? AND s.expires_at>? AND u.disabled_at IS NULL").bind(id, now()).first<any>();
-  return row ? { ...row, businessId: Number(row.business_id || 1), permissions: JSON.parse(row.permissions || '[]') } : null;
+  const row = await env.DB.prepare("SELECT u.id,u.name,u.username,u.role,u.permissions,s.business_id,b.code AS business_code FROM pos_sessions s JOIN pos_users u ON u.id=s.user_id AND u.business_id=s.business_id JOIN pos_businesses b ON b.id=s.business_id AND b.status='active' WHERE s.id=? AND s.expires_at>? AND u.disabled_at IS NULL").bind(id,now()).first<any>();
+  if (!row) return null;
+  const {business_code, ...user}=row;
+  return { ...user, businessId:Number(row.business_id || 1), demo:business_code===TECH_DEMO_CODE, permissions:JSON.parse(row.permissions || '[]') };
 }
 const sessionReference = (id:string) => createHash('sha256').update(id).digest('hex');
 function sessionDevice(request:Request) {
@@ -848,6 +852,10 @@ export async function POST(request: Request) {
   try {
   await tables(); const data = await request.json<any>();
   const limited = limitPublicAction(request, String(data?.action || '')); if (limited) return limited;
+  if (recoveryActions.has(data.action) &&
+      (String(data.businessCode || '').trim().toLowerCase()===TECH_DEMO_CODE || (await current(request))?.demo)) {
+    return json({ ok:true,simulated:true });
+  }
   if (data.action === 'provision-business') {
     if (!provisionAuthorized(request)) return json({ error: 'No autorizado.' }, 401);
     const businessCode = String(data.businessCode || '').trim().toUpperCase().slice(0, 40);
@@ -887,14 +895,14 @@ export async function POST(request: Request) {
   if (data.action === 'account-recovery-request') {
     const email = String(data.email || '').trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json({ error: 'Escribe el correo registrado.' }, 400);
-    const rows = await env.DB.prepare("SELECT u.id,u.business_id,u.username,b.code AS business_code FROM pos_users u JOIN pos_businesses b ON b.id=u.business_id WHERE lower(u.email)=? AND u.role='owner' AND b.status='active'").bind(email).all<any>();
-    for (const user of rows.results || []) { const code = String(Math.floor(100000 + Math.random()*900000)); await env.DB.prepare('DELETE FROM pos_password_reset_tokens WHERE user_id=?').bind(user.id).run(); await env.DB.prepare('INSERT INTO pos_password_reset_tokens (business_id,user_id,code_hash,expires_at) VALUES (?,?,?,?)').bind(user.business_id,user.id,await hashPassword(code),new Date(Date.now()+15*60*1000).toISOString()).run(); await sendRecoveryEmail(email,user.username,user.business_code,code); }
+    const rows = await env.DB.prepare("SELECT u.id,u.business_id,u.username,b.code AS business_code FROM pos_users u JOIN pos_businesses b ON b.id=u.business_id WHERE lower(u.email)=? AND u.role='owner' AND b.status='active' AND b.code<>?").bind(email,TECH_DEMO_CODE).all<any>();
+    for (const user of rows.results || []) { const code = String(Math.floor(100000 + Math.random()*900000)); await env.DB.prepare('DELETE FROM pos_password_reset_tokens WHERE user_id=?').bind(user.id).run(); await env.DB.prepare('INSERT INTO pos_password_reset_tokens (business_id,user_id,code_hash,expires_at,created_at) VALUES (?,?,?,?,?)').bind(user.business_id,user.id,await hashPassword(code),new Date(Date.now()+15*60*1000).toISOString(),now()).run(); await sendRecoveryEmail(email,user.username,user.business_code,code); }
     return json({ ok:true, message:'Si el correo coincide, recibirás tu usuario y un código de recuperación.' });
   }
   if (data.action === 'account-recovery-confirm') {
     const email = String(data.email || '').trim().toLowerCase(); const code = String(data.code || '').trim(); const password = String(data.password || '');
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !/^\d{6}$/.test(code) || password.length < 8) return json({ error:'Completa el correo, código de 6 dígitos y una contraseña de mínimo 8 caracteres.' },400);
-    const tokens = await env.DB.prepare("SELECT t.*,u.username,b.code AS business_code FROM pos_password_reset_tokens t JOIN pos_users u ON u.id=t.user_id JOIN pos_businesses b ON b.id=t.business_id WHERE lower(u.email)=? AND t.used_at IS NULL AND t.expires_at>? AND b.status='active' ORDER BY t.id DESC").bind(email,now()).all<any>();
+    const tokens = await env.DB.prepare("SELECT t.*,u.username,b.code AS business_code FROM pos_password_reset_tokens t JOIN pos_users u ON u.id=t.user_id JOIN pos_businesses b ON b.id=t.business_id WHERE lower(u.email)=? AND t.used_at IS NULL AND t.expires_at>? AND b.status='active' AND b.code<>? ORDER BY t.id DESC").bind(email,now(),TECH_DEMO_CODE).all<any>();
     let valid:any = null; for (const row of tokens.results || []) if (await validPassword(code,row.code_hash)) { valid=row; break; }
     if (!valid) return json({ error:'El código es inválido o venció. Solicita uno nuevo.' },400);
     await env.DB.transaction(async db => { await db.prepare('UPDATE pos_users SET password_hash=? WHERE id=? AND business_id=?').bind(await hashPassword(password),valid.user_id,valid.business_id).run(); await db.prepare('UPDATE pos_password_reset_tokens SET used_at=? WHERE id=?').bind(now(),valid.id).run(); });
@@ -939,14 +947,19 @@ export async function POST(request: Request) {
   }
   if (data.action === 'demo-login') {
     if (!DEMO_MODE) return json({ error: 'La demostración no está disponible en esta instalación.' }, 404);
-    let user = await env.DB.prepare("SELECT * FROM pos_users WHERE username='demostracion'").first<any>();
+    const business=await env.DB.prepare("SELECT id FROM pos_businesses WHERE code=? AND plan='demo' AND status='active'").bind(TECH_DEMO_CODE).first<{id:number}>();
+    if (!business) return json({ error:'La demostración no está disponible.' },404);
+    const businessId=Number(business.id);
+    let user = await env.DB.prepare("SELECT id FROM pos_users WHERE business_id=? AND username='demostracion'").bind(businessId).first<{id:number}>();
     if (!user) {
-      const created = await env.DB.prepare('INSERT INTO pos_users (name, username, password_hash, role, permissions, created_at) VALUES (?, ?, ?, ?, ?, ?)').bind('Demostración', 'demostracion', await hashPassword(token()), 'owner', '[]', now()).run();
-      user = { id: created.meta.last_row_id, name: 'Demostración', username: 'demostracion', role: 'owner', permissions: '[]' };
+      await env.DB.prepare("INSERT INTO pos_users (business_id,name,username,email,password_hash,role,permissions,created_at) VALUES (?,'Demostración','demostracion',?,?,'owner','[]',?) ON CONFLICT (business_id,username) DO NOTHING")
+        .bind(businessId,TECH_DEMO_EMAIL,await hashPassword(token()),now()).run();
+      user = await env.DB.prepare("SELECT id FROM pos_users WHERE business_id=? AND username='demostracion'").bind(businessId).first<{id:number}>();
     }
-    await seedDemoData();
-    const safeUser = { id: user.id, name: user.name, username: user.username, role: user.role, permissions: JSON.parse(user.permissions || '[]') };
-    return json({ user: safeUser, cashShift: await activeCashShift(safeUser) }, 200, { 'Set-Cookie': await session(request,Number(user.id)) });
+    if (!user) return json({error:'No se pudo abrir la demostración.'},503);
+    await seedDemoData(businessId,Number(user.id));
+    const safeUser = { id:Number(user.id), name:'Demostración',username:'demostracion',role:'owner',permissions:[],businessId,demo:true };
+    return json({ user:safeUser,cashShift:await activeCashShift(safeUser) },200,{'Set-Cookie':await session(request,safeUser.id,businessId)});
   }
   if (['create-technician-settlement','pay-technician-settlements','compensate-technician-settlement'].includes(data.action)) {
     const actor=await current(request);
@@ -964,10 +977,10 @@ export async function POST(request: Request) {
   }
   if (data.action === 'login') {
     const businessCode = String(data.businessCode || '').trim().toUpperCase();
-    const user = await env.DB.prepare("SELECT u.*,b.status AS business_status FROM pos_users u JOIN pos_businesses b ON b.id=u.business_id WHERE u.username=? AND u.disabled_at IS NULL AND (?='' OR b.code=?)").bind(String(data.username || '').trim().toLowerCase(),businessCode,businessCode).first<any>();
+    const user = await env.DB.prepare("SELECT u.*,b.status AS business_status,b.code AS business_code FROM pos_users u JOIN pos_businesses b ON b.id=u.business_id WHERE u.username=? AND u.disabled_at IS NULL AND (?='' OR b.code=?)").bind(String(data.username || '').trim().toLowerCase(),businessCode,businessCode).first<any>();
     if (!user || !(await validPassword(String(data.password || ''), user.password_hash))) return json({ error: 'Usuario o contraseña incorrectos.' }, 401);
     if (user.business_status !== 'active') return json({ error: 'Tu acceso está suspendido. Actualiza tu método de pago o comunícate con DitaEssence para reactivarlo.' }, 403);
-    const safeUser = { id: user.id, name: user.name, username: user.username, role: user.role, permissions: JSON.parse(user.permissions || '[]'), businessId: Number(user.business_id || 1) };
+    const safeUser = { id: user.id, name: user.name, username: user.username, role: user.role, permissions: JSON.parse(user.permissions || '[]'), businessId: Number(user.business_id || 1), demo:user.business_code===TECH_DEMO_CODE };
     return json({ user: safeUser, cashShift: await activeCashShift(safeUser) }, 200, { 'Set-Cookie': await session(request,user.id, safeUser.businessId) });
   }
   if (data.action === 'open-cash') {
@@ -2096,6 +2109,7 @@ export async function POST(request: Request) {
   }
   if (data.action === 'update-owner' || data.action === 'change-owner-password') {
     const owner = await current(request); if (!owner || owner.role !== 'owner') return json({ error: 'Sesión de propietario requerida.' }, 403);
+    if (owner.demo) return json({error:'La cuenta de demostración utiliza datos de acceso ficticios.'},403);
     const passwordChange=data.action==='change-owner-password';
     if ((!passwordChange && (!data.name?.trim() || !data.username?.trim())) || !data.currentPassword) return json({ error: 'Nombre, usuario y contraseña actual son obligatorios.' }, 400);
     const saved = await env.DB.prepare("SELECT password_hash FROM pos_users WHERE id=? AND role='owner'").bind(owner.id).first<{ password_hash: string }>();

@@ -1,5 +1,6 @@
 "use client";
 
+import { demoDocumentPhone } from './demo-privacy';
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Banknote, ChevronLeft, ChevronRight, CircleOff, CreditCard, Download, Eye, Gift, Printer, ReceiptText, Search, WalletCards, X } from "lucide-react";
@@ -365,7 +366,7 @@ function SaleReceipt({ sale, receipt, onBack }: { sale: HistorySale; receipt: Re
       <header className="thermal-receipt-header">
         {receipt.logo && <img className="pos-receipt-logo" src={receipt.logo} alt="" />}
         <b>{receipt.businessName}</b>
-        {(receipt.address || receipt.phone) && <div className="thermal-receipt-business">{receipt.address && <span>{receipt.address}</span>}{receipt.phone && <span>Tel. {receipt.phone}</span>}</div>}
+        {(receipt.address || receipt.phone) && <div className="thermal-receipt-business">{receipt.address && <span>{receipt.address}</span>}{receipt.phone && <span>Tel. {demoDocumentPhone(receipt.phone)}</span>}</div>}
         <h2>Comprobante de venta</h2><p>{sale.number}</p>
         {isVoided(sale) && <strong className="history-printed-status">VENTA ANULADA</strong>}
       </header>

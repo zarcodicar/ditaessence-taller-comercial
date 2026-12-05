@@ -1,5 +1,6 @@
 'use client';
 
+import { demoDocumentPhone } from './demo-privacy';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Banknote,
@@ -2193,7 +2194,7 @@ function ServiceReceipt({ order, settings, copy }: any) {
         </p>
         <p>
           <span>Teléfono</span>
-          <b>{order.customer_phone}</b>
+          <b>{demoDocumentPhone(order.customer_phone)}</b>
         </p>
         <p>
           <span>Documento</span>

@@ -3,6 +3,7 @@
 import { recordedRefund, refundMethods } from './refund-payments';
 import { serviceDay } from './service-time';
 import { useEffect, useRef, useState } from 'react';
+import { demoDocumentPhone } from './demo-privacy';
 import { AlertTriangle, PackageCheck, Printer, RotateCcw, Search, Smartphone, Undo2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 
@@ -19,11 +20,11 @@ function ReceiptCopy({ receipt, settings, copy }: any) {
   const compensation = Boolean(receipt.compensates_id);
   const service = receipt.source_type === 'service_order' || receipt.return_type === 'service_refund';
   return <article className="returns-receipt-copy">
-    <header>{copy && <span className="returns-copy-label">{copy}</span>}<b>{settings?.businessName || 'DitaPOS Tech'}</b><small>{settings?.address || ''}{settings?.phone ? ` · Tel. ${settings.phone}` : ''}</small><h3>{compensation ? "COMPROBANTE DE COMPENSACIÓN" : "COMPROBANTE DE DEVOLUCIÓN"}</h3><strong>{service ? `ORDEN DE SERVICIO ${receipt.source_number}` : `VENTA ${receipt.source_number}`}</strong></header>
+    <header>{copy && <span className="returns-copy-label">{copy}</span>}<b>{settings?.businessName || 'DitaPOS Tech'}</b><small>{settings?.address || ''}{settings?.phone ? ` · Tel. ${demoDocumentPhone(settings.phone)}` : ''}</small><h3>{compensation ? "COMPROBANTE DE COMPENSACIÓN" : "COMPROBANTE DE DEVOLUCIÓN"}</h3><strong>{service ? `ORDEN DE SERVICIO ${receipt.source_number}` : `VENTA ${receipt.source_number}`}</strong></header>
     <div className="returns-receipt-meta">
       <p><span>Comprobante</span><b>#{receipt.id}</b></p>{compensation && <p><span>Devolución original</span><b>#{receipt.compensates_id}</b></p>}
       <p><span>Fecha y hora</span><b>{dateTime(receipt.created_at)}</b></p><p><span>Responsable</span><b>{receipt.actor_name}</b></p><p><span>{compensation ? "Medio compensado" : "Medio de devolución"}</span><b>{refundMethodLabel(receipt)}</b></p>
-      {receipt.customer && <p><span>Cliente</span><b>{receipt.customer}</b></p>}{receipt.phone && <p><span>Teléfono</span><b>{receipt.phone}</b></p>}{receipt.device && <p><span>Equipo</span><b>{receipt.device}</b></p>}
+      {receipt.customer && <p><span>Cliente</span><b>{receipt.customer}</b></p>}{receipt.phone && <p><span>Teléfono</span><b>{demoDocumentPhone(receipt.phone)}</b></p>}{receipt.device && <p><span>Equipo</span><b>{receipt.device}</b></p>}
       {typeof receipt.received === 'number' && <p><span>Abonos recibidos</span><b>{money.format(receipt.received)}</b></p>}{typeof receipt.previousReturns === 'number' && receipt.previousReturns > 0 && <p><span>Devuelto anteriormente</span><b>{money.format(receipt.previousReturns)}</b></p>}
       {receipt.items?.map((item: any) => <p key={item.id}><span>{item.name} × {item.qty}</span><b>{money.format(Number(item.price || 0) * Number(item.qty || 0))}</b></p>)}
     </div>

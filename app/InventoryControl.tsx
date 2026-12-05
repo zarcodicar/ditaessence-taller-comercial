@@ -547,6 +547,8 @@ export function InventoryControl({
                         <img
                           className="product-thumb product-photo"
                           src={p.image}
+                          loading="lazy"
+                          decoding="async"
                           alt={p.name}
                         />
                       ) : (

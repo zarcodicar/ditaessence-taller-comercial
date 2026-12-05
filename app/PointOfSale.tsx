@@ -6,12 +6,14 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { DEFAULT_RECEIPT_SETTINGS, receiptSettings as normalizeReceiptSettings } from "./receipt-settings";
 import { ServiceOrderExit } from "./ServiceOrders";
+import { demoDocumentEmail, demoDocumentPhone } from "./demo-privacy";
 
 const money = new Intl.NumberFormat("es-CO", {
   style: "currency",
   currency: "COP",
   maximumFractionDigits: 0,
 });
+const CATALOG_PAGE_SIZE = 18;
 const EMPTY_SPLIT = { Efectivo: '', Tarjeta: '', Transferencia: '' };
 const moneyInput = (value: string | number) => { const digits = String(value ?? '').replace(/\D/g, ''); return digits ? `$ ${Number(digits).toLocaleString('es-CO')}` : ''; };
 
@@ -31,6 +33,10 @@ export function PointOfSale({ cashOpen, canSeeCosts, canAdjustPrice = true, prod
   }, []);
   const receiptOpenedAt = useRef(0);
   const [filter, setFilter] = useState("Todos");
+  const [category, setCategory] = useState("");
+  const [catalogLimit, setCatalogLimit] = useState(CATALOG_PAGE_SIZE);
+  const categories = [...new Set<string>(products.map((product: any) => product.category).filter(Boolean))].sort((a,b) => a.localeCompare(b,"es"));
+  const selectedCategory = categories.includes(category) ? category : "";
   const [payment, setPayment] = useState("Efectivo");
   const [paymentMode, setPaymentMode] = useState<'single' | 'split'>('single');
   const [splitPayments, setSplitPayments] = useState<Record<string, string>>(EMPTY_SPLIT);
@@ -73,10 +79,11 @@ export function PointOfSale({ cashOpen, canSeeCosts, canAdjustPrice = true, prod
   };
   const list = products.filter((p: any) => {
     const code = p.barcode || p.sku || "";
-    const term = search.toLowerCase();
-    const matches = p.name.toLowerCase().includes(term) || code.includes(search);
-    return matches && (filter === "Todos" || (filter === "Bajo stock" && p.stock > 0 && p.stock <= p.min) || (filter === "Agotados" && p.stock === 0));
+    const term = search.trim().toLowerCase();
+    const matches = p.name.toLowerCase().includes(term) || String(code).toLowerCase().includes(term);
+    return matches && (!selectedCategory || p.category === selectedCategory) && (filter === "Todos" || (filter === "Bajo stock" && p.stock > 0 && p.stock <= p.min) || (filter === "Agotados" && p.stock === 0));
   });
+  const available = list.filter((product: any) => product.stock > 0).length;
   const lines = products.filter((p: any) => cart[p.id]);
   const splitTotal = Object.values(splitPayments).reduce((sum, value) => sum + (Number(String(value).replace(/\D/g, '')) || 0), 0);
   const splitRemaining = total - splitTotal;
@@ -188,27 +195,30 @@ export function PointOfSale({ cashOpen, canSeeCosts, canAdjustPrice = true, prod
         <div className="pos-search-row">
           <label className="pos-search">
             <Search />
-            <input ref={scanRef} value={search} onChange={(e) => setSearch(e.target.value)} onKeyDown={scan} autoComplete="off" aria-label="Buscar producto por nombre o código" placeholder="Nombre o código" />
+            <input ref={scanRef} value={search} onChange={(e) => {setSearch(e.target.value);setCatalogLimit(CATALOG_PAGE_SIZE);}} onKeyDown={scan} autoComplete="off" aria-label="Buscar producto por nombre o código" placeholder="Nombre o código" />
             <span>
               <Barcode /> Lector listo
             </span>
           </label>
           <div className="pos-filters">
             {["Todos", "Inventario", "Bajo stock", "Agotados"].map((item) => (
-              <button key={item} className={filter === item ? "active" : ""} onClick={() => setFilter(item === "Inventario" ? "Todos" : item)}>
+              <button key={item} className={filter === item ? "active" : ""} onClick={() => {setFilter(item === "Inventario" ? "Todos" : item);setCatalogLimit(CATALOG_PAGE_SIZE);}}>
                 {item}
               </button>
             ))}
           </div>
         </div>
-        <div className="pos-availability">
-          <b>{list.filter((p: any) => p.stock > 0).length} disponibles</b>
+        <div className="pos-category-bar">
+          {categories.length > 0 && <label>Categoría<select value={selectedCategory} onChange={event => {setCategory(event.target.value);setCatalogLimit(CATALOG_PAGE_SIZE);}}><option value="">Todas</option>{categories.map(name => <option key={name}>{name}</option>)}</select></label>}
+          <div className="pos-availability">
+          <b>{available} {available === 1 ? 'disponible' : 'disponibles'}</b>
           <span>Escanea + Enter para agregar. Con el campo vacío, Enter cobra la venta.</span>
+          </div>
         </div>
         <div className="pos-grid">
-          {list.map((p: any) => (
+          {list.slice(0,catalogLimit).map((p: any) => (
             <article key={p.id} className="pos-card pos-card-clickable" onClick={() => p.stock && addFromCard(p.id)}>
-              {p.image ? <img src={p.image} alt={p.name} /> : <div className="pos-card-image">{p.name.slice(0, 1)}</div>}
+              {p.image ? <img src={p.image} alt="" loading="lazy" decoding="async" /> : <div className="pos-card-image">{p.name.slice(0, 1)}</div>}
               <h3>{p.name}</h3>
               <p>{p.barcode || p.sku || "Sin código"}</p>
               <div className="pos-card-price">
@@ -229,6 +239,7 @@ export function PointOfSale({ cashOpen, canSeeCosts, canAdjustPrice = true, prod
             </article>
           ))}
         </div>
+        {list.length > catalogLimit && <Button variant="outline" className="pos-more-products" onClick={() => setCatalogLimit(current => current + CATALOG_PAGE_SIZE)}>Ver más productos ({list.length - catalogLimit})</Button>}
         {!list.length && <div className="pos-no-results workflow-state">{products.length ? <p>{search.trim() ? "No encontramos productos con esa búsqueda." : "No hay productos para este filtro."}</p> : <><p>Agrega un producto con precio y existencias para empezar.</p>{onFirstProduct && <Button onClick={onFirstProduct}>Agregar primer producto</Button>}</>}</div>}
       </section>
       <aside ref={cartRef} id="pos-cart" className="pos-cart" aria-label="Carrito de venta" tabIndex={-1}>
@@ -385,7 +396,7 @@ export function PointOfSale({ cashOpen, canSeeCosts, canAdjustPrice = true, prod
             <header className="thermal-receipt-header">
               {receipt.logo && <img className="pos-receipt-logo" src={receipt.logo} alt="" />}
               <b>{receipt.businessName}</b>
-              {(receipt.address || receipt.phone || receipt.email || receipt.taxId) && <div className="thermal-receipt-business">{receipt.address && <span>{receipt.address}</span>}{receipt.phone && <span>Tel. {receipt.phone}</span>}{receipt.email && <span>{receipt.email}</span>}{receipt.taxId && <span>NIT {receipt.taxId}</span>}</div>}
+              {(receipt.address || receipt.phone || receipt.email || receipt.taxId) && <div className="thermal-receipt-business">{receipt.address && <span>{receipt.address}</span>}{receipt.phone && <span>Tel. {demoDocumentPhone(receipt.phone)}</span>}{receipt.email && <span>{demoDocumentEmail(receipt.email)}</span>}{receipt.taxId && <span>NIT {receipt.taxId}</span>}</div>}
               <h2>Comprobante de venta</h2>
               {lastReceipt.number && <p>{lastReceipt.number}</p>}
             </header>

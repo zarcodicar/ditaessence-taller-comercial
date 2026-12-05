@@ -1,5 +1,7 @@
 "use client";
 
+import { isTechDemoDocument } from './demo-privacy';
+import { TECH_DEMO_STAMP } from './demo-catalog';
 import { useRef, useState } from 'react';
 import Papa from 'papaparse';
 import readExcel from 'read-excel-file';
@@ -79,7 +81,9 @@ export function InventoryLabel({ product, onClose }: { product: { name: string; 
   const [height,setHeight] = useState(30);
   const [showName,setShowName] = useState(true);
   const [showPrice,setShowPrice] = useState(false);
-  const validSize = Number.isFinite(width) && width >= 25 && width <= 150 && Number.isFinite(height) && height >= 15 && height <= 100 && height - (showName ? 6 : 0) - (showPrice ? 5 : 0) - 3 >= 8;
+  const demoLabel = isTechDemoDocument();
+  const textHeight = (showName ? 6 : 0) + (showPrice ? 5 : 0) + (demoLabel ? 3 : 0);
+  const validSize = Number.isFinite(width) && width >= 25 && width <= 150 && Number.isFinite(height) && height >= 15 && height <= 100 && height - textHeight - 3 >= 8;
   const price = new Intl.NumberFormat('es-CO',{style:'currency',currency:'COP',maximumFractionDigits:0}).format(Number(product.price || 0));
   const [error,setError] = useState('');
   let barcode = '';
@@ -90,11 +94,12 @@ export function InventoryLabel({ product, onClose }: { product: { name: string; 
     if (!popup) { setError('El navegador bloqueó la ventana de impresión.'); return; }
     popup.opener=null;
     popup.document.title='Etiquetas de inventario';
-    const style=popup.document.createElement('style'); style.textContent='@page{margin:4mm} body{display:flex;flex-wrap:wrap;gap:3mm;font:11px sans-serif;margin:0}article{box-sizing:border-box;width:'+width+'mm;height:'+height+'mm;text-align:center;break-inside:avoid;display:grid;place-content:center;padding:1.5mm}strong{overflow-wrap:anywhere}img{display:block;max-width:100%;max-height:'+(height-(showName?6:0)-(showPrice?5:0)-3)+'mm;object-fit:contain;margin:auto}'; popup.document.head.append(style);
+    const style=popup.document.createElement('style'); style.textContent='@page{margin:4mm} body{display:flex;flex-wrap:wrap;gap:3mm;font:11px sans-serif;margin:0}article{box-sizing:border-box;width:'+width+'mm;height:'+height+'mm;text-align:center;break-inside:avoid;display:grid;place-content:center;padding:1.5mm}small{font-size:6pt;line-height:1.1;font-weight:700}strong{overflow-wrap:anywhere}img{display:block;max-width:100%;max-height:'+(height-textHeight-3)+'mm;object-fit:contain;margin:auto}'; popup.document.head.append(style);
     const images: Promise<void>[]=[];
     for(let index=0;index<quantity;index++){
       const article=popup.document.createElement('article'); const name=popup.document.createElement('strong');name.textContent=product.name;
       const image=popup.document.createElement('img');images.push(new Promise(resolve=>{image.onload=()=>resolve();image.onerror=()=>resolve()})); image.src=barcode;
+      if (demoLabel) { const stamp=popup.document.createElement('small'); stamp.textContent=TECH_DEMO_STAMP; article.append(stamp); }
       if (showName) article.append(name);
       article.append(image);
       if (showPrice) { const value=popup.document.createElement("span"); value.textContent=price; article.append(value); }
@@ -104,7 +109,7 @@ export function InventoryLabel({ product, onClose }: { product: { name: string; 
   }
   return <div className="inventory-modal-backdrop"><section className="inventory-modal inventory-reception" role="dialog" aria-modal="true" aria-label="Etiqueta de producto">
     <div className="inventory-modal-heading"><h3>{product.name}</h3><Button variant="outline" onClick={onClose}>Cerrar</Button></div>
-    {barcode ? <div className="inventory-label-preview" style={{ width: validSize ? "min(100%, " + width + "mm)" : undefined, minHeight: validSize ? height + "mm" : undefined }}>{showName && <strong>{product.name}</strong>}<img src={barcode} alt={code} />{showPrice && <span>{price}</span>}</div> : <p>Guarda un código compatible con Code 128 para imprimir la etiqueta.</p>}
+    {barcode ? <div className="inventory-label-preview" style={{ width: validSize ? "min(100%, " + width + "mm)" : undefined, minHeight: validSize ? height + "mm" : undefined }}>{demoLabel && <small className="tech-demo-stamp">{TECH_DEMO_STAMP}</small>}{showName && <strong>{product.name}</strong>}<img src={barcode} alt={code} />{showPrice && <span>{price}</span>}</div> : <p>Guarda un código compatible con Code 128 para imprimir la etiqueta.</p>}
     <div className="inventory-history-filters">
     <label>Ancho (mm)<input type="number" min="25" max="150" value={width} onChange={event=>setWidth(Number(event.target.value))}/></label>
     <label>Alto (mm)<input type="number" min="15" max="100" value={height} onChange={event=>setHeight(Number(event.target.value))}/></label>
